@@ -51,6 +51,9 @@ export const libraries = pgTable(
 
     readOnly: boolean('read_only').notNull().default(false),
 
+    // Full-text search over the books' text (opt-in: the index takes about 1.4 MB per book)
+    fullTextSearch: boolean('full_text_search').notNull().default(false),
+
     // File write-back settings
     fileWriteEnabled: boolean('file_write_enabled').notNull().default(false),
     fileWriteWriteCover: boolean('file_write_write_cover').notNull().default(true),

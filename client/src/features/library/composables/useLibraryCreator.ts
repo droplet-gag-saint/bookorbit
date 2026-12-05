@@ -1,5 +1,6 @@
 import { computed, reactive, ref } from 'vue'
 import { api } from '@/lib/api'
+import { refreshTextSearchStatus } from '@/features/text-search/composables/useTextSearchStatus'
 import {
   DEFAULT_FORMAT_PRIORITY,
   isFiveFieldCronExpression,
@@ -21,7 +22,7 @@ export const METADATA_LABELS: Record<string, string> = {
   regex: 'Regex metadata',
 }
 
-export type LibraryCreatorSectionId = 'details' | 'folders' | 'scanner' | 'metadata' | 'reading' | 'schedule' | 'fileWrite' | 'access'
+export type LibraryCreatorSectionId = 'details' | 'folders' | 'scanner' | 'metadata' | 'search' | 'reading' | 'schedule' | 'fileWrite' | 'access'
 
 /** The result of checking one folder: whether the server can read it, and what it would import. */
 export type FolderCheck =
@@ -49,6 +50,7 @@ function blankForm() {
     excludePatterns: [] as string[],
     readingThreshold: 0.25,
     markAsFinishedPercentComplete: 98,
+    fullTextSearch: false,
     fileWriteEnabled: false,
     fileWriteWriteCover: true,
     fileWriteEpubEnabled: true,
@@ -198,6 +200,7 @@ export function useLibraryCreator() {
     form.excludePatterns = [...library.excludePatterns]
     form.readingThreshold = library.readingThreshold
     form.markAsFinishedPercentComplete = library.markAsFinishedPercentComplete
+    form.fullTextSearch = library.fullTextSearch ?? false
     form.fileWriteEnabled = library.fileWriteEnabled
     form.fileWriteWriteCover = library.fileWriteWriteCover
     form.fileWriteEpubEnabled = library.fileWriteEpubEnabled
@@ -299,6 +302,8 @@ export function useLibraryCreator() {
         error.value = await responseError(res, t('library.creator.errors.saveFailed'))
         return null
       }
+      // Turning full-text search off removes text without a job to announce it, so the progress is read again.
+      refreshTextSearchStatus()
       return await res.json()
     } catch {
       error.value = t('library.creator.errors.connection')

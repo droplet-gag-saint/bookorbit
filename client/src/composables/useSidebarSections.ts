@@ -111,7 +111,7 @@ export interface SidebarSection {
   tourId?: string
   canReorder: boolean
   persistOrder: PersistOrder
-  activity?: (item: SidebarEntity) => SidebarItemActivity | null
+  activity?: (item: SidebarEntity) => SidebarItemActivity[]
 }
 
 export function useSidebarSections() {

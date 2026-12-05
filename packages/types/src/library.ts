@@ -46,6 +46,8 @@ export interface Library {
   displayOrder: number;
   coverAspectRatio: CoverAspectRatio;
   readOnly?: boolean;
+  /** The books' text is indexed for full-text search. */
+  fullTextSearch?: boolean;
   watch: boolean;
   autoScanCronExpression?: string | null;
   metadataPrecedence: string[];

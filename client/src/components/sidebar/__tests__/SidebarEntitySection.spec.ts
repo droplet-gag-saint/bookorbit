@@ -137,23 +137,31 @@ describe('SidebarEntitySection', () => {
   })
 
   describe('activity', () => {
-    const scanning = { pct: 42, barWidth: '42%', label: '42 of 100 files' }
+    const scanning = { kind: 'scan' as const, pct: 42, barWidth: '42%', label: '42 of 100 files' }
+    const indexing = { kind: 'index' as const, pct: 10, barWidth: '10%', label: 'Indexing text: 10 / 100 books' }
     const libraries = [
       { id: 1, displayOrder: 0, name: 'Novels', icon: null, bookCount: 7 },
       { id: 2, displayOrder: 1, name: 'Comics', icon: null, bookCount: 3 },
     ]
 
     it('replaces the count with the run percentage and adds its progress line', () => {
-      const wrapper = mountSection(0, { items: libraries.slice(0, 1), activity: () => scanning })
+      const wrapper = mountSection(0, { items: libraries.slice(0, 1), activity: () => [scanning] })
 
       expect(rowNames(wrapper)).toEqual(['Novels42%42 of 100 files'])
       expect(wrapper.find('li [style]').attributes('style')).toContain('width: 42%')
     })
 
     it('keeps the count on rows with nothing running', () => {
-      const wrapper = mountSection(0, { items: libraries, activity: (item: { id: number }) => (item.id === 1 ? scanning : null) })
+      const wrapper = mountSection(0, { items: libraries, activity: (item: { id: number }) => (item.id === 1 ? [scanning] : []) })
 
       expect(rowNames(wrapper)).toEqual(['Novels42%42 of 100 files', 'Comics3'])
+    })
+
+    it('shows a bar for each run, with the first run in the badge', () => {
+      const wrapper = mountSection(0, { items: libraries.slice(0, 1), activity: () => [scanning, indexing] })
+
+      expect(rowNames(wrapper)).toEqual(['Novels42%42 of 100 filesIndexing text: 10 / 100 books'])
+      expect(wrapper.findAll('li [style]').map((bar) => bar.attributes('style'))).toEqual(['width: 42%;', 'width: 10%;'])
     })
   })
 

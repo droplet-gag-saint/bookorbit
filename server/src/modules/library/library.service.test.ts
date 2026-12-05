@@ -26,6 +26,7 @@ import { ACHIEVEMENT_EVENT_LIBRARY_CATALOG_CHANGED } from '../achievement/achiev
 import { isPrimaryFormat } from '../scanner/lib/classify';
 import { LibraryOperationGate } from '../../common/services/library-operation-gate.service';
 import { LibraryScopeService } from '../../common/library-scope/library-scope.service';
+import { BookChangesService } from '../../common/book-changes/book-changes.service';
 import { LibraryService } from './library.service';
 import { LibraryLifecycleService } from './library-lifecycle.service';
 
@@ -99,6 +100,7 @@ describe('LibraryService', () => {
   let readingEvents: ReadingAttemptEventsService;
   let libraryGate: LibraryOperationGate;
   let lifecycle: LibraryLifecycleService;
+  let bookChanges: BookChangesService;
 
   beforeEach(() => {
     vi.resetAllMocks();
@@ -106,6 +108,7 @@ describe('LibraryService', () => {
     readingEvents = new ReadingAttemptEventsService();
     libraryGate = new LibraryOperationGate();
     lifecycle = new LibraryLifecycleService();
+    bookChanges = new BookChangesService();
     service = new LibraryService(
       libraryRepo as any,
       config as any,
@@ -120,6 +123,7 @@ describe('LibraryService', () => {
       libraryGate,
       new LibraryScopeService(scopeRepo as any),
       lifecycle,
+      bookChanges,
     );
 
     libraryRepo.findById.mockResolvedValue([{ id: 1 }]);
@@ -212,6 +216,28 @@ describe('LibraryService', () => {
     await expect(service.validateRegexMetadata({ config: { rules: [{ pattern: '(?<title>.+)', flags: '' }] }, libraryId: 2 })).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  describe('full-text search updates', () => {
+    beforeEach(() => {
+      libraryRepo.findById.mockResolvedValue([{ id: 2, icon: 'BookOpen', fullTextSearch: false }]);
+      libraryRepo.update.mockResolvedValue([{ id: 2 }]);
+      libraryRepo.findFoldersByLibrary.mockResolvedValue([]);
+    });
+
+    it('says the library changed when full-text search is turned on, so the indexer starts at once', async () => {
+      const heard = vi.fn();
+      bookChanges.listen(heard);
+      await service.update(2, { fullTextSearch: true });
+      expect(heard).toHaveBeenCalledWith({ libraryIds: [2] });
+    });
+
+    it('says nothing when the setting is sent unchanged', async () => {
+      const heard = vi.fn();
+      bookChanges.listen(heard);
+      await service.update(2, { fullTextSearch: false });
+      expect(heard).not.toHaveBeenCalled();
+    });
   });
 
   describe('regex configuration updates', () => {

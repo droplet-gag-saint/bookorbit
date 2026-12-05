@@ -135,6 +135,10 @@ export class UpdateLibraryDto {
 
   @IsOptionalNotNull()
   @IsBoolean()
+  fullTextSearch?: boolean;
+
+  @IsOptionalNotNull()
+  @IsBoolean()
   fileWriteEnabled?: boolean;
 
   @IsOptionalNotNull()

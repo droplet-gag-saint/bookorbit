@@ -1,7 +1,15 @@
-import { mount } from '@vue/test-utils'
-import { describe, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TextSearchResponse } from '@bookorbit/types'
 import ReaderSearchPanel from '../ReaderSearchPanel.vue'
 import { MIN_SEARCH_QUERY_LENGTH } from '../../composables/useSearch'
+
+const fetchTextSearch = vi.hoisted(() => vi.fn<(params: { q: string }) => Promise<TextSearchResponse>>())
+vi.mock('@/features/text-search/api/textSearchApi', () => ({ fetchTextSearch }))
+
+function textResponse(q: string, total: number, available = true): TextSearchResponse {
+  return { query: q, group: 'book', total, tookMs: 5, hits: [], corrections: {}, available }
+}
 
 const globalStubs = {
   stubs: {
@@ -12,6 +20,50 @@ const globalStubs = {
 }
 
 describe('ReaderSearchPanel', () => {
+  beforeEach(() => {
+    fetchTextSearch.mockReset()
+    fetchTextSearch.mockImplementation((params) => Promise.resolve(textResponse(params.q, 0, false)))
+  })
+
+  describe('searching every book', () => {
+    async function typed(query: string, response: (q: string) => TextSearchResponse) {
+      vi.useFakeTimers()
+      fetchTextSearch.mockImplementation((params) => Promise.resolve(response(params.q)))
+      const wrapper = mount(ReaderSearchPanel, { props: { results: [], isSearching: false }, global: globalStubs })
+      await wrapper.get('input').setValue(query)
+      await vi.advanceTimersByTimeAsync(600)
+      await flushPromises()
+      return wrapper
+    }
+
+    // Vue ignores a click older than its listener, so the clock stays fake until the test ends.
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it('offers the words in other books, with how many hold them, and asks for a count only', async () => {
+      const wrapper = await typed('babel fish', (q) => textResponse(q, 35))
+      expect(fetchTextSearch).toHaveBeenCalledWith({ q: 'babel fish', group: 'book', limit: 1 }, expect.any(AbortSignal))
+      const row = wrapper.get('[data-testid="reader-search-all-books"]')
+      expect(row.text()).toContain('Search all books')
+      expect(row.text()).toContain('Found in 35 books')
+      await row.trigger('click')
+      expect(wrapper.emitted('searchAllBooks')).toEqual([['babel fish']])
+    })
+
+    it('offers nothing where no library has full-text search on, or no book holds the words', async () => {
+      const off = await typed('babel fish', (q) => textResponse(q, 35, false))
+      expect(off.find('[data-testid="reader-search-all-books"]').exists()).toBe(false)
+      const none = await typed('babel fish', (q) => textResponse(q, 0))
+      expect(none.find('[data-testid="reader-search-all-books"]').exists()).toBe(false)
+    })
+
+    it('does not ask for words shorter than full-text search takes', async () => {
+      await typed('ab', (q) => textResponse(q, 3))
+      expect(fetchTextSearch).not.toHaveBeenCalled()
+    })
+  })
+
   it('debounces search input and emits trimmed query', async () => {
     vi.useFakeTimers()
 

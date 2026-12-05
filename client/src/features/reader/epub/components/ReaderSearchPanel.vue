@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { ChevronRight, Loader2, Search, X } from '@lucide/vue'
+import { ChevronRight, Library, Loader2, Search, X } from '@lucide/vue'
 import type { SearchResult } from '../composables/useSearch'
 import { MIN_SEARCH_QUERY_LENGTH } from '../composables/useSearch'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { TEXT_SEARCH_MIN_LENGTH, useTextSearch } from '@/features/text-search/composables/useTextSearch'
+import { formatNumber } from '@/i18n/formatters'
 
 const { t } = useI18n()
 
@@ -20,12 +22,32 @@ const emit = defineEmits<{
   clear: []
   navigate: [cfi: string]
   close: []
+  searchAllBooks: [query: string]
 }>()
 
 const inputValue = ref(props.initialQuery ?? '')
 const trimmedInputValue = computed(() => inputValue.value.trim())
 const isTooShort = computed(() => trimmedInputValue.value.length > 0 && trimmedInputValue.value.length < MIN_SEARCH_QUERY_LENGTH)
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
+
+/** Waits as long as the book search does, so both answer the same words. */
+const ALL_BOOKS_DEBOUNCE_MS = 600
+
+// How many books hold the words, from full-text search; asked only for a count.
+const { response: allBooks } = useTextSearch(
+  () => (trimmedInputValue.value.length >= TEXT_SEARCH_MIN_LENGTH ? { q: trimmedInputValue.value, group: 'book', limit: 1 } : null),
+  { debounceMs: ALL_BOOKS_DEBOUNCE_MS },
+)
+/** Shown only where some library this reader can see has full-text search on and a book matches. */
+const allBooksCount = computed(() => {
+  const response = allBooks.value
+  if (!response?.available || response.total === 0 || response.query !== trimmedInputValue.value) return null
+  return response.total
+})
+
+function openAllBooksResults() {
+  emit('searchAllBooks', trimmedInputValue.value)
+}
 
 watch(inputValue, (val) => {
   if (debounceTimer) clearTimeout(debounceTimer)
@@ -135,6 +157,23 @@ function handleNavigate(cfi: string) {
           {{ t('reader.search.resultCount', { count: results.length }) }}
         </p>
       </div>
+
+      <button
+        v-if="allBooksCount !== null"
+        type="button"
+        data-testid="reader-search-all-books"
+        class="flex items-center gap-2.5 px-4 py-3 text-start border-t border-border shrink-0 hover:bg-muted/50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        @click="openAllBooksResults"
+      >
+        <Library :size="15" class="text-muted-foreground shrink-0" aria-hidden="true" />
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm font-medium text-foreground">{{ t('reader.search.allBooks') }}</span>
+          <span class="block text-xs text-muted-foreground">{{
+            t('reader.search.allBooksCount', { count: allBooksCount, formatted: formatNumber(allBooksCount) })
+          }}</span>
+        </span>
+        <ChevronRight :size="16" class="text-muted-foreground shrink-0 rtl:rotate-180" aria-hidden="true" />
+      </button>
     </div>
   </div>
 </template>

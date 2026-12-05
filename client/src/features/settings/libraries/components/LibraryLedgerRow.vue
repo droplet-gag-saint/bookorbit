@@ -6,6 +6,7 @@ import type { Library, LibraryAccessEntry, LibraryOverviewEntry, LibraryScanHist
 import type { LibraryCreatorSectionId } from '@/features/library/composables/useLibraryCreator'
 import { formatNumber } from '@/i18n/formatters'
 import { formatBytes } from '@/lib/formatting'
+import { useLibraryIndexBytes } from '@/features/text-search/composables/useTextSearchStatus'
 import { libraryProblem } from '../lib/library-problems'
 import LibraryAutomationList, { type AutomationToggle } from './LibraryAutomationList.vue'
 import LibraryDetailPanel from './LibraryDetailPanel.vue'
@@ -47,6 +48,8 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const totalBooks = computed(() => props.entry?.totalBooks ?? 0)
+const libraryIndexBytes = useLibraryIndexBytes()
+const indexBytes = computed(() => libraryIndexBytes(props.library.id))
 const panelId = computed(() => `library-detail-${props.library.id}`)
 const historyOpen = ref(false)
 
@@ -166,6 +169,14 @@ function openHistory() {
           <span class="text-2xl font-semibold leading-none tracking-tight tabular-nums text-foreground">{{ formatNumber(totalBooks) }}</span>
           <span class="text-[12.5px] text-muted-foreground">{{ t('settings.admin.libraries.booksUnit', { count: totalBooks }) }}</span>
           <span class="text-[12.5px] tabular-nums text-muted-foreground">{{ formatBytes(entry?.totalSizeBytes ?? 0) }}</span>
+          <span v-if="indexBytes !== null" class="text-[12.5px] opacity-50" aria-hidden="true">&middot;</span>
+          <span
+            v-if="indexBytes !== null"
+            data-testid="library-index-size"
+            class="text-[12.5px] tabular-nums text-muted-foreground"
+            :title="t('settings.admin.libraries.searchIndexHint')"
+            >{{ t('settings.admin.libraries.searchIndexSize', { size: formatBytes(indexBytes) }) }}</span
+          >
         </p>
         <LibraryFormatBar class="mt-2.5" show-legend legend-reserve :stats="entry" :legend-limit="5" />
       </div>

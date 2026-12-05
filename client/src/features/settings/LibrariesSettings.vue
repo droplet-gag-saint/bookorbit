@@ -26,6 +26,7 @@ import LibraryLedgerList from './libraries/components/LibraryLedgerList.vue'
 import { useLibraryDetail } from './libraries/composables/useLibraryDetail'
 import { formatSchedule } from './libraries/lib/library-schedule'
 import type { AutomationToggle } from './libraries/components/LibraryAutomationList.vue'
+import { followTextSearchStatus, refreshTextSearchStatus } from '@/features/text-search/composables/useTextSearchStatus'
 import { useLibraryOverview } from './libraries/composables/useLibraryOverview'
 import { matchesLibraryQuery, sortLibraries, type LibrarySortField } from './libraries/lib/library-sort'
 
@@ -109,7 +110,11 @@ function openEditorFromQuery() {
   void router.replace({ query: { ...route.query, edit: undefined } })
 }
 
+// Each library's share of the search index, beside its own size; the page is for library managers only.
+const stopTextSearchStatus = hasPermission('manage_libraries') ? followTextSearchStatus() : null
+
 onUnmounted(() => {
+  stopTextSearchStatus?.()
   overview.dispose()
   releaseScanToasts()
   for (const timer of finishTimers.values()) clearTimeout(timer)
@@ -217,7 +222,12 @@ function isJustFinished(libraryId: number): boolean {
   return justFinished.value.has(libraryId)
 }
 
-type AutomationPatch = { watch: boolean } | { fileWriteEnabled: boolean } | { fileRenameEnabled: boolean } | { autoScanCronExpression: string | null }
+type AutomationPatch =
+  | { watch: boolean }
+  | { fileWriteEnabled: boolean }
+  | { fileRenameEnabled: boolean }
+  | { fullTextSearch: boolean }
+  | { autoScanCronExpression: string | null }
 
 /**
  * Saves one automation setting straight from the row. Both fields are optional on PATCH, so nothing else
@@ -229,6 +239,8 @@ async function saveAutomation(lib: LibraryType, patch: AutomationPatch, undo: Au
     const res = await api(`/api/v1/libraries/${lib.id}`, jsonBody('PATCH', patch))
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     await refreshLibraries()
+    // The index starts or drops the library's text at once; the sidebar and settings progress read it again.
+    if ('fullTextSearch' in patch) refreshTextSearchStatus()
     if (undo) {
       toast.success(message, { action: { label: t('common.undo'), onClick: () => void saveAutomation(lib, undo, null, message) } })
     }
@@ -247,6 +259,7 @@ const TOGGLE_MESSAGES: Record<AutomationToggle, { on: string; off: string }> = {
   watch: { on: 'settings.admin.libraries.quick.watchOn', off: 'settings.admin.libraries.quick.watchOff' },
   fileWriteEnabled: { on: 'settings.admin.libraries.quick.fileWriteOn', off: 'settings.admin.libraries.quick.fileWriteOff' },
   fileRenameEnabled: { on: 'settings.admin.libraries.quick.renameOn', off: 'settings.admin.libraries.quick.renameOff' },
+  fullTextSearch: { on: 'settings.admin.libraries.quick.fullTextSearchOn', off: 'settings.admin.libraries.quick.fullTextSearchOff' },
 }
 
 function toggleSetting(lib: LibraryType, setting: AutomationToggle) {

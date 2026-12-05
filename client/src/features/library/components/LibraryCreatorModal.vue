@@ -20,6 +20,7 @@ import {
   RefreshCw,
   ScanLine,
   Tags,
+  TextSearch,
   Trash2,
   TriangleAlert,
   Users,
@@ -43,6 +44,7 @@ import LibraryCreatorFolders from './LibraryCreatorFolders.vue'
 import LibraryCreatorMetadata from './LibraryCreatorMetadata.vue'
 import LibraryCreatorReading from './LibraryCreatorReading.vue'
 import LibraryCreatorScanner from './LibraryCreatorScanner.vue'
+import LibraryCreatorSearch from './LibraryCreatorSearch.vue'
 import LibraryCreatorSchedule from './LibraryCreatorSchedule.vue'
 
 const { t } = useI18n()
@@ -69,6 +71,7 @@ const SECTION_ICONS: Record<LibraryCreatorSectionId, Component> = {
   folders: FolderOpen,
   scanner: ScanLine,
   metadata: Tags,
+  search: TextSearch,
   reading: BookOpen,
   schedule: Clock,
   fileWrite: FilePenLine,
@@ -79,6 +82,7 @@ const SECTION_COMPONENTS: Record<LibraryCreatorSectionId, Component> = {
   folders: LibraryCreatorFolders,
   scanner: LibraryCreatorScanner,
   metadata: LibraryCreatorMetadata,
+  search: LibraryCreatorSearch,
   reading: LibraryCreatorReading,
   schedule: LibraryCreatorSchedule,
   fileWrite: LibraryCreatorFileWrite,
@@ -114,7 +118,7 @@ const isDirty = computed(() => !initializing.value && initialFormSnapshot.value 
 const requiredSetupValid = computed(() => !validationErrors.value.details && !validationErrors.value.folders)
 const showActionsMenu = computed(() => Boolean(props.library) && !creating.value && !createdLibrary.value)
 
-const SECTION_IDS: LibraryCreatorSectionId[] = ['details', 'folders', 'scanner', 'metadata', 'reading', 'schedule', 'fileWrite', 'access']
+const SECTION_IDS: LibraryCreatorSectionId[] = ['details', 'folders', 'scanner', 'metadata', 'search', 'reading', 'schedule', 'fileWrite', 'access']
 
 const modeLabel = computed(() => {
   if (isMagazinesRegexMetadata(form.regexMetadata)) return t('library.creator.scanner.scanMode.magazines.title')
@@ -185,6 +189,8 @@ function summaryFor(id: LibraryCreatorSectionId): string {
       return form.metadataPrecedence[0] === 'opfFile'
         ? t('library.creator.summary.metadataOpf', { format: leadFormat.value })
         : t('library.creator.summary.metadataFile', { format: leadFormat.value })
+    case 'search':
+      return form.fullTextSearch ? t('library.creator.summary.searchOn') : t('library.creator.summary.searchOff')
     case 'reading':
       return t('library.creator.summary.reading', { start: percent(form.readingThreshold), finish: percent(form.markAsFinishedPercentComplete) })
     case 'schedule': {
@@ -297,6 +303,10 @@ const sectionProps = computed(() => ({
     reapplyingRules: regexReapply.running.value,
     reapplyJob: regexReapply.job.value,
     reapplyErrorKey: regexReapply.errorKey.value,
+  },
+  search: {
+    fullTextSearch: form.fullTextSearch,
+    libraryId: editingLibraryId.value,
   },
   reading: {
     readingThreshold: form.readingThreshold,
@@ -503,6 +513,7 @@ const sectionListeners = {
   'update:excludePatterns': (value: string[]) => (form.excludePatterns = value),
   'update:readingThreshold': (value: number) => (form.readingThreshold = value),
   'update:markAsFinishedPercentComplete': (value: number) => (form.markAsFinishedPercentComplete = value),
+  'update:fullTextSearch': (value: boolean) => (form.fullTextSearch = value),
   'update:watch': handleWatchUpdate,
   'update:autoScanCronExpression': (value: string | null) => (form.autoScanCronExpression = value),
   'update:fileRenameEnabled': (value: boolean) => (form.fileRenameEnabled = value),

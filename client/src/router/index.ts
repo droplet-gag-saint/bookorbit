@@ -619,6 +619,12 @@ export const routes: RouteRecordRaw[] = [
         meta: { titleRow: true, title: () => t('titles.whatsNew') },
       },
       {
+        path: '/search/text',
+        name: 'text-search',
+        component: () => import('@/features/text-search/views/TextSearchView.vue'),
+        meta: { titleRow: true, title: () => t('titles.textSearch') },
+      },
+      {
         path: '/annotations',
         name: 'annotations',
         component: () => import('@/features/annotations/views/AnnotationsHubView.vue'),

@@ -19,6 +19,8 @@ import { useOpenInNewTab } from '@/composables/useOpenInNewTab'
 import { formatNumber, formatPercent } from '@/i18n/formatters'
 import { useCommandPalette } from '../composables/useCommandPalette'
 import { useCommandPaletteResults, type PaletteItem, type PaletteTab } from '../composables/useCommandPaletteResults'
+import TextSearchSnippet from '@/features/text-search/components/TextSearchSnippet.vue'
+import { textSearchReaderRoute } from '@/features/text-search/lib/textSearchReaderRoute'
 import { highlightSegments } from '../lib/highlight'
 import { seriesLocation } from '@/features/series/lib/series-location'
 import { seriesPlaceLabel } from '@/features/series/lib/series-place-label'
@@ -112,6 +114,8 @@ function itemLocation(item: PaletteItem): RouteLocationRaw | null {
     case 'book':
     case 'reading':
       return { name: 'book-detail', params: { bookId: item.book.id } }
+    case 'passage':
+      return textSearchReaderRoute(item.hit)
     case 'dockFile':
       return { name: 'book-dock', query: { file: String(item.file.id) } }
     case 'author':
@@ -428,6 +432,28 @@ const highlightClass = 'rounded-[2px] bg-(--shell-accent-tint) font-semibold tex
                     class="gap-0.5 rounded-xs px-1 py-0.5 text-[11px]"
                   />
                 </span>
+              </template>
+
+              <template v-else-if="item.kind === 'passage'">
+                <BookCoverImage
+                  :book-id="item.hit.book.id"
+                  type="thumbnail"
+                  :version="item.hit.book.coverVersion"
+                  class="h-12 w-8 shrink-0 self-start rounded-[2px] bg-muted object-cover"
+                  alt=""
+                />
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate text-[14px] font-medium text-foreground">
+                    {{ item.hit.book.title }}
+                    <span v-if="item.hit.chapterTitle" class="font-normal text-muted-foreground">· {{ item.hit.chapterTitle }}</span>
+                  </span>
+                  <span class="mt-0.5 line-clamp-2 text-[13px] text-muted-foreground">
+                    <TextSearchSnippet :snippet="item.hit.snippet" />
+                  </span>
+                </span>
+                <span v-if="item.hit.matchCount > 1" class="shrink-0 text-xs text-muted-foreground tabular-nums">{{
+                  t('commandPalette.passageCount', { count: item.hit.matchCount })
+                }}</span>
               </template>
 
               <template v-else-if="item.kind === 'dockFile'">

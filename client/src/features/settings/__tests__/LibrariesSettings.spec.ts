@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
-import type { Library, LibraryAccessEntry, LibraryLastScan, LibraryOverviewEntry, LibraryScanHistoryEntry } from '@bookorbit/types'
+import type { Library, LibraryAccessEntry, LibraryLastScan, LibraryOverviewEntry, LibraryScanHistoryEntry, TextSearchStatus } from '@bookorbit/types'
 
 // --- Mocks (must be before imports that use them) ---
 
@@ -42,6 +42,8 @@ vi.mock('@/lib/api', () => ({
   api: (...args: unknown[]) => apiMock(...args),
 }))
 
+vi.mock('@/features/jobs/lib/jobs-socket', () => ({ listenToJobs: () => () => undefined }))
+
 vi.mock('vue-sonner', () => ({
   toast: { success: toastSuccess, error: toastError },
 }))
@@ -64,6 +66,7 @@ const progressRef = ref<Map<number, ScanProgressEvent>>(new Map())
 const overviewRef = ref<LibraryOverviewEntry[]>([])
 const historyRef = ref<LibraryScanHistoryEntry[]>([])
 const accessRef = ref<LibraryAccessEntry[]>([])
+const textStatusRef = ref<TextSearchStatus>({ libraries: [], pending: 0, bytes: 0, run: null })
 const apiMock = vi.fn<(...args: unknown[]) => Promise<{ ok: boolean; json: () => Promise<unknown> }>>()
 type ToastOptions = { action?: { label: string; onClick: () => void }; description?: string }
 const toastSuccess = vi.hoisted(() => vi.fn<(message: string, options?: ToastOptions) => void>())
@@ -204,8 +207,10 @@ describe('LibrariesSettings ledger', () => {
       if (url.endsWith('/libraries/overview')) return { ok: true, json: async () => overviewRef.value }
       if (url.includes('/scan-history')) return { ok: true, json: async () => historyRef.value }
       if (url.endsWith('/access')) return { ok: true, json: async () => accessRef.value }
+      if (url.endsWith('/search/text/status')) return { ok: true, json: async () => textStatusRef.value }
       return { ok: true, json: async () => ({}) }
     })
+    textStatusRef.value = { libraries: [], pending: 0, bytes: 0, run: null }
   })
 
   describe('stats loading', () => {
@@ -315,17 +320,34 @@ describe('LibrariesSettings ledger', () => {
   })
 
   describe('automation', () => {
-    it('spells out all four settings with their state, on or off', async () => {
-      librariesRef.value = [makeLibrary({ watch: true, autoScanCronExpression: null, fileWriteEnabled: false, fileRenameEnabled: true })]
+    it('spells out all five settings with their state, on or off', async () => {
+      librariesRef.value = [
+        makeLibrary({ watch: true, autoScanCronExpression: null, fileWriteEnabled: false, fileRenameEnabled: true, fullTextSearch: true }),
+      ]
       const wrapper = await mountLoaded()
       const items = wrapper.get('[data-testid="libraries-ledger-list"]').findAll('li')
-      expect(items).toHaveLength(4)
+      expect(items).toHaveLength(5)
       expect(items.map((item) => item.text().replace(/\s+/g, ' '))).toEqual([
         'Watch foldersOn',
         'Scheduled scanOff',
         'Write to fileOff',
         'Rename filesOn',
+        'Full-text searchOn',
       ])
+    })
+
+    it('lets a read-only library turn full-text search on, since indexing only reads its files', async () => {
+      librariesRef.value = [makeLibrary({ id: 3, name: 'Comics', readOnly: true, fullTextSearch: false })]
+      const wrapper = await mountLoaded()
+      const list = wrapper.get('[data-testid="libraries-ledger-list"]')
+      expect(list.get('[data-testid="automation-fileWrite"] [role="switch"]').attributes('disabled')).toBeDefined()
+      const toggle = list.get('[data-testid="automation-fullTextSearch"] [role="switch"]')
+      expect(toggle.attributes('disabled')).toBeUndefined()
+      await toggle.trigger('click')
+      await flushPromises()
+      const call = apiMock.mock.calls.find((c) => (c[1] as RequestInit | undefined)?.method === 'PATCH')!
+      expect(JSON.parse(String((call[1] as RequestInit).body))).toEqual({ fullTextSearch: true })
+      expect(toastSuccess.mock.calls.at(-1)?.[0]).toBe('Indexing the text of "Comics" for full-text search')
     })
 
     it('makes every setting except the schedule a switch, so its state is not colour-only', async () => {
@@ -414,6 +436,36 @@ describe('LibrariesSettings ledger', () => {
       const bar = wrapper.get('[data-testid="libraries-ledger-list"] [role="img"]')
       expect(bar.attributes('aria-label')).toBe('EPUB 1, KEPUB 1')
       expect(wrapper.get('[data-testid="libraries-ledger-cards"] [role="img"]').attributes('aria-label')).toBe('EPUB 1, KEPUB 1')
+    })
+
+    it('shows the search index size beside the library size, in both layouts', async () => {
+      librariesRef.value = [makeLibrary({ id: 7, fullTextSearch: true }), makeLibrary({ id: 8, name: 'Comics', fullTextSearch: false })]
+      overviewRef.value = [makeEntry({ libraryId: 7 }), makeEntry({ libraryId: 8 })]
+      textStatusRef.value = {
+        libraries: [{ libraryId: 7, files: 1, indexed: 1, failed: 0, passages: 10, queued: 0, bytes: 365 * 1024 * 1024, lastIndexedAt: null }],
+        pending: 0,
+        bytes: 400 * 1024 * 1024,
+        run: null,
+      }
+      const wrapper = await mountLoaded()
+      // The status is read on a timer just after the page mounts.
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await flushPromises()
+      const sizes = (testid: string) =>
+        wrapper
+          .get(`[data-testid="${testid}"]`)
+          .findAll('[data-testid="library-index-size"]')
+          .map((size) => size.text())
+      expect(sizes('libraries-ledger-cards')).toEqual(['365 MB search index'])
+      expect(sizes('libraries-ledger-list')).toEqual(['365 MB search index'])
+    })
+
+    it('marks a card whose library has full-text search on', async () => {
+      librariesRef.value = [makeLibrary({ id: 7, fullTextSearch: true }), makeLibrary({ id: 8, name: 'Comics', fullTextSearch: false })]
+      overviewRef.value = [makeEntry({ libraryId: 7 }), makeEntry({ libraryId: 8 })]
+      const wrapper = await mountLoaded()
+      const marks = wrapper.get('[data-testid="libraries-ledger-cards"]').findAll('[data-testid="library-card-full-text-search"]')
+      expect(marks.map((mark) => mark.text())).toEqual(['Full-text search on'])
     })
 
     it('spells the breakdown out on mobile, where there is width for it', async () => {

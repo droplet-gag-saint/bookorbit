@@ -1,8 +1,8 @@
 import { computed, ref, watch, type Component, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RouteLocationRaw } from 'vue-router'
-import { Moon, Settings, SlidersHorizontal, Sparkles, Sun, Upload } from '@lucide/vue'
-import type { AuthorSummary, BookCard, BookDockFile, DashboardScrollerBatchResponse, SeriesSummary } from '@bookorbit/types'
+import { Moon, Settings, SlidersHorizontal, Sparkles, Sun, TextSearch, Upload } from '@lucide/vue'
+import type { AuthorSummary, BookCard, BookDockFile, DashboardScrollerBatchResponse, SeriesSummary, TextSearchHit } from '@bookorbit/types'
 import { api } from '@/lib/api'
 import { entityCount, type CountableEntity } from '@/lib/entity-count'
 import { formatNumber } from '@/i18n/formatters'
@@ -18,6 +18,8 @@ import { useLibraries } from '@/features/library/composables/useLibraries'
 import { fetchSeries } from '@/features/series/api/series'
 import { searchSettingsNav, visibleSettingsNav } from '@/features/settings/lib/settings-nav'
 import { useSmartScopes } from '@/features/smart-scope/composables/useSmartScopes'
+import { TEXT_SEARCH_MIN_LENGTH, useTextSearch } from '@/features/text-search/composables/useTextSearch'
+import { textSearchPageRoute } from '@/features/text-search/lib/textSearchReaderRoute'
 import { useThemeStore } from '@/stores/theme'
 import { usePaletteDockSearch } from './usePaletteDockSearch'
 import { rankBooks } from '../lib/rank'
@@ -30,6 +32,7 @@ export type PaletteItem =
   | { kind: 'book'; key: string; book: BookCard }
   | { kind: 'dockFile'; key: string; file: BookDockFile }
   | { kind: 'reading'; key: string; book: BookCard }
+  | { kind: 'passage'; key: string; hit: TextSearchHit }
   | { kind: 'author'; key: string; author: AuthorSummary }
   | { kind: 'series'; key: string; series: SeriesSummary }
   | { kind: 'place'; key: string; label: string; icon: Component | string; fallbackIcon?: Component; meta: string; to: RouteLocationRaw }
@@ -50,9 +53,11 @@ export interface PaletteTabOption {
   count?: number
 }
 
-const ALL_TAB_LIMITS = { books: 5, authors: 3, series: 3, places: 5, settings: 4, actions: 3 } as const
+const ALL_TAB_LIMITS = { books: 5, passages: 3, authors: 3, series: 3, places: 5, settings: 4, actions: 3 } as const
 const TAB_PAGE_SIZE = 20
 const ENTITY_DEBOUNCE_MS = 250
+/** Book text is the slowest thing the palette searches, so it waits for a longer pause in typing. */
+const TEXT_DEBOUNCE_MS = 400
 const CONTINUE_READING_LIMIT = 4
 const CONTINUE_READING_TTL_MS = 60_000
 
@@ -98,6 +103,16 @@ export function useCommandPaletteResults(query: Ref<string>, tab: Ref<PaletteTab
 
   // One result per title: linked books (an ebook and its audiobook) share a row.
   const books = useGlobalSearch(libraryQuery, { collapseLinked: true })
+
+  // Inside the books' text, one passage a book, on the All tab only.
+  const text = useTextSearch(
+    computed(() =>
+      isOpen.value && !searchingDock.value && tab.value === 'all' && trimmed.value.length >= TEXT_SEARCH_MIN_LENGTH
+        ? { q: trimmed.value, group: 'book' as const, limit: ALL_TAB_LIMITS.passages }
+        : null,
+    ),
+    { debounceMs: TEXT_DEBOUNCE_MS },
+  )
 
   const authors = ref<AuthorSummary[]>([])
   const authorTotal = ref(0)
@@ -317,6 +332,19 @@ export function useCommandPaletteResults(query: Ref<string>, tab: Ref<PaletteTab
       const items: PaletteItem[] = ranked.map((book) => ({ kind: 'book', key: `book:${book.id}`, book }))
       if (books.total.value > ALL_TAB_LIMITS.books) items.push(moreRow(t('commandPalette.showAllBooks', { count: books.bookTotal.value }), 'books'))
       result.push({ id: 'books', label: t('commandPalette.sections.books'), count: books.bookTotal.value, items })
+    }
+    const textHits = text.response.value?.hits ?? []
+    if (textHits.length) {
+      const items: PaletteItem[] = textHits.map((hit) => ({ kind: 'passage', key: `passage:${hit.passageId}`, hit }))
+      items.push({
+        kind: 'place',
+        key: 'text-search:all',
+        label: t('commandPalette.searchBookText', { query: trimmed.value }),
+        icon: TextSearch,
+        meta: '',
+        to: textSearchPageRoute(trimmed.value),
+      })
+      result.push({ id: 'text', label: t('commandPalette.sections.bookText'), count: text.response.value?.total, items })
     }
     if (authorItems.length) {
       const items = authorItems.slice(0, ALL_TAB_LIMITS.authors)

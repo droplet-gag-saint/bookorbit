@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { stat } from 'fs/promises';
 import { eq } from 'drizzle-orm';
 import { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import * as cheerio from 'cheerio';
 import * as unzipper from 'unzipper';
 import { XMLParser } from 'fast-xml-parser';
 
@@ -75,6 +76,8 @@ function matchZipEntry(files: unzipper.File[], clean: string): unzipper.File | u
 
 export interface EpubSpine {
   hrefs: string[];
+  /** Zip path of the EPUB 3 navigation document, or else the EPUB 2 NCX, when the package names one. */
+  tocHref: string | null;
 }
 
 /** Parses container.xml + OPF from an opened zip and returns spine hrefs in order. */
@@ -97,18 +100,49 @@ export async function readEpubSpine(zip: unzipper.CentralDirectory): Promise<Epu
   const spineEl = pkg['spine'] as Record<string, unknown> | undefined;
 
   const manifestById = new Map<string, string>();
+  let navHref: string | null = null;
+  let ncxHref: string | null = null;
   for (const item of toArray(manifestEl?.item as Record<string, string>[])) {
     const id = item['@_id'];
     const relHref = item['@_href'];
-    if (id && relHref) manifestById.set(id, normalizeZipPath(resolveHref(relHref, rootPath)));
+    if (!id || !relHref) continue;
+    const href = normalizeZipPath(resolveHref(relHref, rootPath));
+    manifestById.set(id, href);
+    if (!navHref && (item['@_properties'] ?? '').split(/\s+/).includes('nav')) navHref = href;
+    if (!ncxHref && item['@_media-type'] === 'application/x-dtbncx+xml') ncxHref = href;
   }
+  const spineToc = (spineEl as Record<string, string> | undefined)?.['@_toc'];
 
   const hrefs: string[] = [];
   for (const itemref of toArray(spineEl?.itemref as Record<string, string>[])) {
     const href = manifestById.get(itemref['@_idref']);
     if (href != null) hrefs.push(href);
   }
-  return { hrefs };
+  return { hrefs, tocHref: navHref ?? (spineToc ? manifestById.get(spineToc) : undefined) ?? ncxHref };
+}
+
+/** The first contents label that points into each document, by zip path, in contents order. */
+export async function readEpubTocTitles(zip: unzipper.CentralDirectory, tocHref: string): Promise<Map<string, string>> {
+  const titles = new Map<string, string>();
+  const entry = findInZip(zip.files, tocHref);
+  if (!entry) return titles;
+  const $ = cheerio.load((await entry.buffer()).toString('utf-8'), { xml: true });
+  const base = tocHref.includes('/') ? tocHref.slice(0, tocHref.lastIndexOf('/') + 1) : '';
+  const add = (href: string | undefined, label: string): void => {
+    const text = label.replace(/\s+/g, ' ').trim();
+    if (!href || !text) return;
+    const path = resolveHref(href, base);
+    if (path && !titles.has(path)) titles.set(path, text);
+  };
+  const navPoints = $('navPoint');
+  if (navPoints.length > 0) {
+    navPoints.each((_index, point) => add($(point).children('content').attr('src'), $(point).children('navLabel').text()));
+    return titles;
+  }
+  const navs = $('nav');
+  const toc = navs.filter((_index, nav) => ($(nav).attr('epub:type') ?? '').split(/\s+/).includes('toc')).first();
+  (toc.length > 0 ? toc : navs.first()).find('a[href]').each((_index, link) => add($(link).attr('href'), $(link).text()));
+  return titles;
 }
 
 export async function loadChapterFromZip(zip: unzipper.CentralDirectory, href: string, canonicalKepub = false): Promise<ChapterDocument | null> {
@@ -179,6 +213,25 @@ export class EpubDomService {
     } catch (error) {
       this.logFail(bookFileId, error);
       return null;
+    }
+  }
+
+  /**
+   * Parses each spine document of the EPUB or KEPUB at `absolutePath` in spine order, as the web
+   * reader sees it, with the contents label pointing into it, and hands it to `visit` before reading
+   * the next, so one is held at a time. The navigation document is skipped and nothing is cached. Throws when the archive or its package cannot be read; a missing document is skipped.
+   */
+  async forEachChapter(
+    absolutePath: string,
+    visit: (chapterIndex: number, doc: ChapterDocument, tocTitle: string | null) => Promise<void>,
+  ): Promise<void> {
+    const zip = await unzipper.Open.file(absolutePath);
+    const spine = await readEpubSpine(zip);
+    const titles = spine.tocHref ? await readEpubTocTitles(zip, spine.tocHref).catch(() => new Map<string, string>()) : new Map<string, string>();
+    for (const [chapterIndex, href] of spine.hrefs.entries()) {
+      if (href === spine.tocHref) continue;
+      const doc = await loadChapterFromZip(zip, href);
+      if (doc) await visit(chapterIndex, doc, titles.get(href) ?? null);
     }
   }
 

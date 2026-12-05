@@ -112,6 +112,7 @@ import { ChapterHealthModule } from './modules/chapter-health/chapter-health.mod
 import { TtsModule } from './modules/tts/tts.module';
 import { AiModule } from './modules/ai/ai.module';
 import { SearchModule } from './modules/search/search.module';
+import { TextSearchModule } from './modules/text-search/text-search.module';
 import { WatchDownloadModule } from './modules/watch-download/watch-download.module';
 import { AppAttestModule } from './modules/app-attest/app-attest.module';
 import { ReadAloudModule } from './modules/read-aloud/read-aloud.module';
@@ -245,6 +246,7 @@ import { BulkRunsModule } from './modules/bulk-runs/bulk-runs.module';
     TtsModule,
     AiModule,
     SearchModule,
+    TextSearchModule,
     WatchDownloadModule,
     AppAttestModule,
     ReadAloudModule,

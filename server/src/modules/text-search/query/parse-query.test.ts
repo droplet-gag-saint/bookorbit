@@ -1,0 +1,26 @@
+import { isEmptyTextQuery, parseTextQuery } from './parse-query';
+
+describe('parseTextQuery', () => {
+  it('splits plain words, quoted phrases and exclusions', () => {
+    expect(parseTextQuery('petrova line "it was a bright cold day" -astrophage -"rocky road"')).toEqual({
+      terms: ['petrova', 'line'],
+      phrases: ['it was a bright cold day'],
+      excludedTerms: ['astrophage'],
+      excludedPhrases: ['rocky road'],
+    });
+  });
+
+  it('strips punctuation at the ends of words but keeps it inside them', () => {
+    expect(parseTextQuery('“Sherlock,” doesn’t (Watson)').terms).toEqual(['Sherlock', 'doesn’t', 'Watson']);
+  });
+
+  it('reads an unclosed quote to the end, and a lone minus as nothing', () => {
+    expect(parseTextQuery('"the clocks were striking - ').phrases).toEqual(['the clocks were striking -']);
+    expect(parseTextQuery('babel - fish')).toMatchObject({ terms: ['babel', 'fish'], excludedTerms: [] });
+  });
+
+  it('is empty when nothing is left to look for', () => {
+    expect(isEmptyTextQuery(parseTextQuery('-frogs ""'))).toBe(true);
+    expect(isEmptyTextQuery(parseTextQuery('frogs'))).toBe(false);
+  });
+});

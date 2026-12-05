@@ -1,4 +1,5 @@
 import { libraryFilePolicy } from '../../common/services/library-file-policy';
+import { BookChangesService } from '../../common/book-changes/book-changes.service';
 import { isDeepStrictEqual } from 'node:util';
 import { RegexMetadataService } from '../metadata/regex/regex-metadata.service';
 import { RegexMetadataPreviewDto, RegexMetadataValidationDto } from './dto/regex-metadata.dto';
@@ -76,6 +77,7 @@ export class LibraryService {
     private readonly libraryGate: LibraryOperationGate,
     private readonly libraryScope: LibraryScopeService,
     private readonly lifecycle: LibraryLifecycleService,
+    private readonly bookChanges: BookChangesService,
   ) {
     this.appDataPath = this.config.get<string>('storage.appDataPath')!;
   }
@@ -183,6 +185,7 @@ export class LibraryService {
       icon,
       displayOrder: dto.displayOrder ?? 0,
       readOnly: dto.readOnly ?? false,
+      fullTextSearch: dto.fullTextSearch ?? false,
       watch: dto.watch ?? false,
       autoScanCronExpression: dto.autoScanCronExpression ?? null,
       regexMetadata,
@@ -330,6 +333,9 @@ export class LibraryService {
         updated.readOnly,
       );
     }
+
+    // Which books full-text search can return changed, and the indexer starts on it now rather than at its next check.
+    if (dto.fullTextSearch !== undefined && dto.fullTextSearch !== existing.fullTextSearch) this.bookChanges.notify({ libraryIds: [id] });
 
     const shouldRescan =
       dto.formatPriority !== undefined || dto.allowedFormats !== undefined || dto.excludePatterns !== undefined || folderPaths !== undefined;

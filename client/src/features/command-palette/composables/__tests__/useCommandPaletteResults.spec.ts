@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, ref } from 'vue'
-import type { AuthorSummary, BookCard, SeriesSummary } from '@bookorbit/types'
+import type { AuthorSummary, BookCard, SeriesSummary, TextSearchHit, TextSearchResponse } from '@bookorbit/types'
 import { useCommandPaletteResults, type PaletteTab } from '../useCommandPaletteResults'
 
 const mocks = vi.hoisted(() => ({
@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   fetchSeries: vi.fn<(params: unknown) => Promise<unknown>>(),
   api: vi.fn<(url: string, init?: RequestInit) => Promise<unknown>>(),
   toggleTheme: vi.fn<() => void>(),
+  fetchTextSearch: vi.fn<(params: unknown, signal?: AbortSignal) => Promise<TextSearchResponse>>(),
 }))
 
 vi.mock('vue-i18n', () => ({
@@ -100,6 +101,7 @@ vi.mock('@/features/book/composables/useGlobalSearch', async () => {
 
 vi.mock('@/features/author/api/author', () => ({ fetchAuthors: mocks.fetchAuthors }))
 vi.mock('@/features/series/api/series', () => ({ fetchSeries: mocks.fetchSeries }))
+vi.mock('@/features/text-search/api/textSearchApi', () => ({ fetchTextSearch: mocks.fetchTextSearch }))
 vi.mock('@/stores/theme', () => ({ useThemeStore: () => ({ resolvedTheme: 'dark', toggleTheme: mocks.toggleTheme }) }))
 
 function book(id: number, title: string): BookCard {
@@ -222,6 +224,40 @@ describe('useCommandPaletteResults', () => {
 
     expect(sections.value).toHaveLength(1)
     expect(sections.value[0]?.items.map((item) => item.key)).toEqual(['book:1', 'book:2'])
+  })
+
+  it('searches inside the books after a longer pause, on the All tab only, and links to every result', async () => {
+    const hit = { passageId: '12:3', bookId: 4, fileId: 12, format: 'epub', book: book(4, 'Moby-Dick'), cfi: null, matchCount: 2 } as TextSearchHit
+    mocks.fetchTextSearch.mockResolvedValue({
+      query: 'pickled herring',
+      group: 'book',
+      total: 9,
+      tookMs: 80,
+      hits: [hit],
+      corrections: {},
+      available: true,
+    })
+    const { query, tab, isOpen, sections } = setup()
+
+    isOpen.value = true
+    query.value = 'pickled herring'
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(300)
+    expect(mocks.fetchTextSearch).not.toHaveBeenCalled()
+
+    await vi.runAllTimersAsync()
+    expect(mocks.fetchTextSearch).toHaveBeenCalledWith({ q: 'pickled herring', group: 'book', limit: 3 }, expect.any(AbortSignal))
+    const text = sections.value.find((section) => section.id === 'text')
+    expect(text?.count).toBe(9)
+    expect(text?.items.map((item) => item.key)).toEqual(['passage:12:3', 'text-search:all'])
+    const all = text?.items[1]
+    expect(all?.kind === 'place' && all.to).toEqual({ name: 'text-search', query: { q: 'pickled herring' } })
+
+    mocks.fetchTextSearch.mockClear()
+    tab.value = 'books'
+    await nextTick()
+    await vi.runAllTimersAsync()
+    expect(mocks.fetchTextSearch).not.toHaveBeenCalled()
   })
 
   it('finds places by name and settings pages by keyword', async () => {

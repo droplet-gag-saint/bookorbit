@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { CalendarClock, Check, ChevronDown, Eye, FileEdit, Pencil } from '@lucide/vue'
+import { CalendarClock, Check, ChevronDown, Eye, FileEdit, Pencil, TextSearch } from '@lucide/vue'
 import type { Library } from '@bookorbit/types'
 import ToggleSwitch from '@/components/ui/ToggleSwitch.vue'
 import {
@@ -17,7 +17,7 @@ import { formatSchedule } from '../lib/library-schedule'
 
 const props = withDefaults(defineProps<{ library: Library; interactive?: boolean; saving?: boolean }>(), { interactive: false, saving: false })
 
-export type AutomationToggle = 'watch' | 'fileWriteEnabled' | 'fileRenameEnabled'
+export type AutomationToggle = 'watch' | 'fileWriteEnabled' | 'fileRenameEnabled' | 'fullTextSearch'
 
 const emit = defineEmits<{
   toggle: [library: Library, setting: AutomationToggle]
@@ -31,7 +31,7 @@ const schedule = computed(() => formatSchedule(props.library.autoScanCronExpress
 const scheduleValue = computed(() => schedule.value?.label ?? t('settings.admin.libraries.stateOff'))
 
 /**
- * Every setting keeps its row, so the four read the same way in every library. Only "on" gets a pill:
+ * Every setting keeps its row, so the five read the same way in every library. Only "on" gets a pill:
  * a column of dashed "Off" boxes was most of the ink on the page while saying nothing was happening.
  */
 const rows = computed(() => {
@@ -78,6 +78,16 @@ const rows = computed(() => {
       setting: 'fileRenameEnabled' as AutomationToggle,
       aria: t('settings.admin.libraries.quick.renameAria', { name: props.library.name }),
     },
+    {
+      key: 'fullTextSearch',
+      icon: TextSearch,
+      on: props.library.fullTextSearch ?? false,
+      label: t('settings.admin.libraries.capability.fullTextSearch'),
+      value: props.library.fullTextSearch ? on : off,
+      title: '',
+      setting: 'fullTextSearch' as AutomationToggle,
+      aria: t('settings.admin.libraries.quick.fullTextSearchAria', { name: props.library.name }),
+    },
   ]
 })
 
@@ -85,6 +95,11 @@ const presetOptions = computed(() => [
   { cron: null, label: t('settings.admin.libraries.stateOff') },
   ...SCHEDULE_PRESET_CRONS.map((preset) => ({ cron: preset.cron, label: t(`library.creator.schedule.presets.${preset.preset}`) })),
 ])
+
+/** A read-only library never has its files written or renamed; watching and indexing only read them. */
+function writesFiles(setting: AutomationToggle): boolean {
+  return setting === 'fileWriteEnabled' || setting === 'fileRenameEnabled'
+}
 
 function requestToggle(setting: AutomationToggle) {
   emit('toggle', props.library, setting)
@@ -112,7 +127,7 @@ function requestCustomSchedule() {
         <span class="text-[11px] font-medium" :class="row.on ? 'text-primary' : 'text-muted-foreground'" aria-hidden="true">{{ row.value }}</span>
         <ToggleSwitch
           :model-value="row.on"
-          :disabled="saving || (library.readOnly && row.setting !== 'watch')"
+          :disabled="saving || (library.readOnly && writesFiles(row.setting))"
           :aria-label="row.aria"
           @update:model-value="requestToggle(row.setting)"
         />

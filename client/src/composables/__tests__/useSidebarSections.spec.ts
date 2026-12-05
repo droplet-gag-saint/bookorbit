@@ -13,7 +13,7 @@ interface Row {
 
 const mocks = vi.hoisted(() => ({
   permissions: new Set<string>(),
-  activityFor: () => null,
+  activityFor: () => [],
   reorderLibraries: undefined as unknown as Mock<Reorder>,
   reorderSmartScopes: undefined as unknown as Mock<Reorder>,
   reorderCollections: undefined as unknown as Mock<Reorder>,

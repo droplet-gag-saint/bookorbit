@@ -22,6 +22,7 @@ export const JOB_TYPES = [
   "metadata-fetch",
   "author-enrichment",
   "bulk-run",
+  "text-index",
 ] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 

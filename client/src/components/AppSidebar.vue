@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import type { Library } from '@bookorbit/types'
+import { Permission, type Library } from '@bookorbit/types'
 import { formatCompactNumber } from '@/i18n/formatters'
 import { Sidebar, SidebarContent, SidebarHeader, SidebarRail, SidebarSeparator, SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 import BrandMark from '@/components/BrandMark.vue'
@@ -22,6 +22,8 @@ import { groupRuns } from '@/components/sidebar/sidebar-layout'
 import { useSidebarDataSync } from '@/composables/useSidebarDataSync'
 import { useSidebarNav, type SidebarNavZone } from '@/composables/useSidebarNav'
 import { followJobsSummary } from '@/features/jobs/composables/useJobsSummary'
+import { usePermissions } from '@/features/auth/composables/usePermissions'
+import { followTextSearchStatus } from '@/features/text-search/composables/useTextSearchStatus'
 import { useSidebarLayout } from '@/composables/useSidebarLayout'
 import { useSidebarCustomizeMode } from '@/composables/useSidebarCustomizeMode'
 import { useSidebarSections, type SidebarListKind, type SidebarSection } from '@/composables/useSidebarSections'
@@ -56,6 +58,22 @@ watch(
   { immediate: true },
 )
 onScopeDispose(() => stopJobsSummary?.())
+
+// Library managers see the full-text index reading a library as a second bar on its row.
+const { hasPermission } = usePermissions()
+let stopTextSearchStatus: (() => void) | null = null
+watch(
+  () => hasPermission(Permission.ManageLibraries),
+  (allowed) => {
+    if (allowed && !stopTextSearchStatus) stopTextSearchStatus = followTextSearchStatus()
+    if (!allowed && stopTextSearchStatus) {
+      stopTextSearchStatus()
+      stopTextSearchStatus = null
+    }
+  },
+  { immediate: true },
+)
+onScopeDispose(() => stopTextSearchStatus?.())
 const { sections } = useSidebarSections()
 const { subscribe: subscribeLibraryActivity } = useSidebarLibraryActivity()
 const { handleLibraryCreated } = useLibraryCreationRedirect()

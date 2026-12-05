@@ -45,7 +45,7 @@ const props = withDefaults(
     /** Rail popovers render the body regardless of the stored open state. */
     alwaysOpen?: boolean
     /** A run in progress on the row, shown in place of its count. */
-    activity?: (item: SidebarEntity) => SidebarItemActivity | null
+    activity?: (item: SidebarEntity) => SidebarItemActivity[]
   }>(),
   {
     indexRouteName: undefined,
@@ -164,8 +164,8 @@ function handleFilterKeydown(event: KeyboardEvent) {
   }
 }
 
-function activityOf(item: SidebarEntity): SidebarItemActivity | null {
-  return props.activity?.(item) ?? null
+function activityOf(item: SidebarEntity): SidebarItemActivity[] {
+  return props.activity?.(item) ?? []
 }
 
 function itemRoute(item: SidebarEntity) {
@@ -256,7 +256,7 @@ function onGripBlur(id: number) {
               @navigate="handleNavigate"
             >
               <template #badge>
-                <SidebarBadge v-if="activityOf(item)" variant="progress">{{ activityOf(item)?.pct }}%</SidebarBadge>
+                <SidebarBadge v-if="activityOf(item).length > 0" variant="progress">{{ activityOf(item)[0]?.pct }}%</SidebarBadge>
                 <SidebarBadge v-else-if="entityCount(item) !== null">{{ formatCompactNumber(entityCount(item) ?? 0) }}</SidebarBadge>
               </template>
               <template v-if="dragEnabled" #trailing>
@@ -273,11 +273,13 @@ function onGripBlur(id: number) {
                 </button>
               </template>
               <template #extra>
-                <div v-if="activityOf(item)" class="px-2 pb-1.5 group-data-[collapsible=icon]:hidden">
-                  <div class="h-0.5 w-full overflow-hidden rounded-full bg-(--shell-accent-tint)">
-                    <div class="h-full rounded-full bg-primary" :style="{ width: activityOf(item)?.barWidth }" />
+                <div v-if="activityOf(item).length > 0" class="flex flex-col gap-1 px-2 pb-1.5 group-data-[collapsible=icon]:hidden">
+                  <div v-for="activity in activityOf(item)" :key="activity.kind">
+                    <div class="h-0.5 w-full overflow-hidden rounded-full bg-(--shell-accent-tint)">
+                      <div class="h-full rounded-full bg-primary" :style="{ width: activity.barWidth }" />
+                    </div>
+                    <p class="mt-0.5 text-[13px] text-muted-foreground">{{ activity.label }}</p>
                   </div>
-                  <p class="mt-0.5 text-[13px] text-muted-foreground">{{ activityOf(item)?.label }}</p>
                 </div>
               </template>
             </SidebarNavItem>

@@ -107,7 +107,7 @@ describe('LibraryRepository', () => {
     });
   });
 
-  it('findAllForUser includes organization and automation settings and counts only present books', async () => {
+  it('findAllForUser includes organization, automation and search settings and counts only present books', async () => {
     const orderBy = vi.fn().mockResolvedValue([]);
     const groupBy = vi.fn().mockReturnValue({ orderBy });
     const leftJoin = vi.fn();
@@ -128,6 +128,7 @@ describe('LibraryRepository', () => {
         watch: libraries.watch,
         fileWriteEnabled: libraries.fileWriteEnabled,
         fileRenameEnabled: libraries.fileRenameEnabled,
+        fullTextSearch: libraries.fullTextSearch,
       }),
     );
     expect(leftJoin).toHaveBeenCalledWith(books, {

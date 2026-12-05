@@ -1576,6 +1576,7 @@
           "schedule": "Scheduled scan",
           "fileWrite": "Write to file",
           "fileRename": "Rename files",
+          "fullTextSearch": "Full-text search",
           "on": "{name}: on",
           "off": "{name}: off",
           "legendHint": "Dashed means off"
@@ -1668,8 +1669,14 @@
           "fileWriteOn": "\"{name}\" will write details into its files the next time they are saved",
           "fileWriteOff": "\"{name}\" will no longer write details into its files",
           "renameOn": "\"{name}\" will rename files to your naming pattern the next time their details are saved",
-          "renameOff": "\"{name}\" will no longer rename files"
+          "renameOff": "\"{name}\" will no longer rename files",
+          "fullTextSearchAria": "Full-text search for {name}",
+          "fullTextSearchOn": "Indexing the text of \"{name}\" for full-text search",
+          "fullTextSearchOff": "Removing the text of \"{name}\" from full-text search"
         },
+        "fullTextSearchOn": "Full-text search on",
+        "searchIndexSize": "{size} search index",
+        "searchIndexHint": "About how much disk this library's text takes in the full-text search index, on top of its files.",
         "historyFor": "Scan history for {name}",
         "scanNothingNew": "nothing new yet",
         "scanTimeLeftSeconds": "{count, plural, one {about # second left} other {about # seconds left}}",
@@ -13393,6 +13400,7 @@
       "libraries": "Libraries",
       "newLibrary": "New Library",
       "scanProgress": "{processed} / {total} books",
+      "indexProgress": "Indexing text: {processed} / {total} books",
       "smartScopes": "Smart Scopes",
       "newSmartScope": "New Smart Scope",
       "noSmartScopes": "No Smart Scopes yet",
@@ -14864,6 +14872,7 @@
         "folders": "Folders",
         "scanner": "Scanner",
         "metadata": "Metadata",
+        "search": "Search",
         "fileWrite": "File Write",
         "reading": "Reading",
         "schedule": "Schedule",
@@ -15309,6 +15318,19 @@
         "startSlider": "Drag to set when a book counts as started",
         "finishSlider": "Drag to set when a book counts as finished"
       },
+      "search": {
+        "title": "Full-text search",
+        "hint": "Lets readers search the words inside this library's EPUB and KEPUB books. The text is indexed in the background as soon as you save, about a second a book. Turning it off removes the library's text from the index.",
+        "progress": "{indexed} of {files} books indexed",
+        "unreadable": "{count, plural, one {# book could not be read} other {# books could not be read}}",
+        "progressLabel": "Full-text index progress",
+        "startsOnSave": "Indexing starts when you save.",
+        "removesOnSave": "Saving removes this library's text from the index.",
+        "waiting": "Waiting to start",
+        "reading": "Reading {title}",
+        "size": "About {size} on disk",
+        "detail": "About {size} on disk, last updated {when}"
+      },
       "schedule": {
         "fileWatching": "File watching",
         "autoScanSchedule": "Auto-scan schedule",
@@ -15387,6 +15409,7 @@
         "folders": "Folders",
         "scanner": "Scanning",
         "metadata": "Metadata",
+        "search": "Search",
         "reading": "Reading",
         "schedule": "Automation",
         "fileWrite": "File updates",
@@ -15396,6 +15419,7 @@
           "folders": "The server folders this library reads from.",
           "scanner": "How files are grouped into books, and which files are skipped.",
           "metadata": "Which file leads when a book has several, and where its details come from.",
+          "search": "Let readers search the words inside this library's books.",
           "reading": "When a book moves from unread to reading to read.",
           "schedule": "Keep the library current without pressing Scan.",
           "fileWrite": "Optional changes BookOrbit may make to the files on disk.",
@@ -15432,6 +15456,8 @@
         "metadataFile": "{format} leads · Book file first",
         "metadataOpf": "{format} leads · metadata.opf first",
         "reading": "Started {start} · Finished {finish}",
+        "searchOn": "Book text is searchable",
+        "searchOff": "Titles and details only",
         "watchingScheduled": "Watching · {schedule}",
         "watchingOnly": "Watching · No schedule",
         "scheduledOnly": "Not watching · {schedule}",
@@ -16744,7 +16770,9 @@
       "tooShort": "Type at least {min} characters",
       "noResults": "No results found",
       "prompt": "Type to search",
-      "resultCount": "{count, plural, =0 {no results} one {# result} other {# results}}"
+      "resultCount": "{count, plural, =0 {no results} one {# result} other {# results}}",
+      "allBooks": "Search all books",
+      "allBooksCount": "{count, plural, one {Found in {formatted} book} other {Found in {formatted} books}}"
     },
     "sidebar": {
       "tabs": {
@@ -19865,6 +19893,13 @@
         "title": "Imported story guides",
         "progress": "{done} of {total}",
         "toReview": "{count, plural, one {# guide to choose about} other {# guides to choose about}}"
+      },
+      "text-index": {
+        "label": "Full-text index",
+        "title": "Full-text indexing",
+        "remaining": "{count, plural, one {# book left} other {# books left}}",
+        "completed": "Indexing finished.",
+        "completedFailed": "{count, plural, one {Finished, # book could not be read.} other {Finished, # books could not be read.}}"
       }
     },
     "reasons": {
@@ -19907,6 +19942,7 @@
     "bookDock": "Library Dock",
     "whatsNew": "What's New",
     "annotations": "Annotations",
+    "textSearch": "Search Book Text",
     "achievements": "Achievements",
     "statistics": "Statistics",
     "authors": "Authors",
@@ -20152,6 +20188,7 @@
       "goTo": "Go to",
       "actions": "Actions",
       "books": "Books",
+      "bookText": "In book text",
       "authors": "Authors",
       "series": "Series",
       "settings": "Settings"
@@ -20170,6 +20207,8 @@
     "showAllAuthors": "{count, plural, one {Show # author} other {Show all # authors}}",
     "showAllSeries": "{count, plural, one {Show # series} other {Show all # series}}",
     "showAllSettings": "{count, plural, one {Show # setting} other {Show all # settings}}",
+    "searchBookText": "Search the text of every book for “{query}”",
+    "passageCount": "{count, plural, one {# passage} other {# passages}}",
     "actions": {
       "lightTheme": "Switch to light theme",
       "darkTheme": "Switch to dark theme"
@@ -21593,5 +21632,22 @@
       "minimize": "Minimize the player",
       "help": "Show shortcuts"
     }
+  },
+  "textSearch": {
+    "title": "Search Book Text",
+    "subtitle": "Find a passage you remember in any book you can read.",
+    "inputLabel": "Words or a phrase from a book",
+    "placeholder": "A line you remember, or a few words from it",
+    "syntaxHint": "Put a phrase in \"quotes\" to match it exactly, and a minus sign before a word to leave it out.",
+    "summary": "{count, plural, =0 {No books} one {# book} other {# books}} in {ms} ms",
+    "tooShort": "Enter at least {count} characters.",
+    "failed": "The search failed. Try again.",
+    "unavailable": "Full-text search is not on in any library you can read. A library manager can turn it on in the library's settings, under Reading.",
+    "noResults": "No book contains those words.",
+    "corrected": "No book contains “{word}”, so this also searched for {alternatives}.",
+    "openPassage": "Open here in the reader",
+    "morePassages": "{count, plural, one {Show the matching passage} other {Show all # matching passages}}",
+    "fewerPassages": "Show the best passage only",
+    "passagesFailed": "Could not load the other passages. Try again."
   }
 }

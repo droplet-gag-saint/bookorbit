@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n'
-import { Eye, EyeOff, FileEdit } from '@lucide/vue'
+import { Eye, EyeOff, FileEdit, TextSearch } from '@lucide/vue'
 import type { Library, LibraryOverviewEntry, ScanProgressEvent } from '@bookorbit/types'
 import { describeSchedule, writtenKindCount } from '@/features/library/utils/library-summary'
 import { formatNumber } from '@/i18n/formatters'
 import { formatBytes } from '@/lib/formatting'
+import { useLibraryIndexBytes } from '@/features/text-search/composables/useTextSearchStatus'
 import { libraryProblem } from '../lib/library-problems'
 import LibraryFormatBar from './LibraryFormatBar.vue'
 import LibraryIdentity from './LibraryIdentity.vue'
@@ -32,6 +33,7 @@ defineEmits<{
 }>()
 
 const { t } = useI18n()
+const indexBytes = useLibraryIndexBytes()
 
 /** The editor's own summaries, so a phone reads the same words the Automation and File updates sections use. */
 function automationSummary(library: Library): string {
@@ -93,6 +95,14 @@ function cardAccent(libraryId: number): string {
             </span>
             <span class="text-xs opacity-50" aria-hidden="true">&middot;</span>
             <span class="font-medium tabular-nums text-foreground">{{ formatBytes(entryFor(library.id)?.totalSizeBytes ?? 0) }}</span>
+            <span v-if="indexBytes(library.id) !== null" class="text-xs opacity-50" aria-hidden="true">&middot;</span>
+            <span
+              v-if="indexBytes(library.id) !== null"
+              data-testid="library-index-size"
+              class="text-xs tabular-nums text-muted-foreground"
+              :title="t('settings.admin.libraries.searchIndexHint')"
+              >{{ t('settings.admin.libraries.searchIndexSize', { size: formatBytes(indexBytes(library.id) ?? 0) }) }}</span
+            >
           </p>
         </div>
         <p data-testid="library-card-automation" class="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[12.5px] text-foreground">
@@ -108,6 +118,11 @@ function cardAccent(libraryId: number): string {
             <span class="text-muted-foreground" aria-hidden="true">&middot;</span>
             <FileEdit :size="12" class="shrink-0 text-primary" aria-hidden="true" />
             <span>{{ fileSummary(library) }}</span>
+          </template>
+          <template v-if="library.fullTextSearch">
+            <span class="text-muted-foreground" aria-hidden="true">&middot;</span>
+            <TextSearch :size="12" class="shrink-0 text-primary" aria-hidden="true" />
+            <span data-testid="library-card-full-text-search">{{ t('settings.admin.libraries.fullTextSearchOn') }}</span>
           </template>
         </p>
         <LibraryFormatBar class="mt-2" show-legend :stats="entryFor(library.id)" :legend-limit="2" />

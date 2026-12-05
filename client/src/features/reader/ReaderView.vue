@@ -21,6 +21,8 @@ import { useReaderAnnotationActions } from './epub/composables/useReaderAnnotati
 import { useReaderMarksRefresh } from './epub/composables/useReaderMarksRefresh'
 import { useToc } from './epub/composables/useToc'
 import { useSearch, type FoliateView } from './epub/composables/useSearch'
+import { linkedTerms, useLinkedTermMarks, type TermMarkView } from './epub/composables/useLinkedTermMarks'
+import { textSearchPageRoute } from '@/features/text-search/lib/textSearchReaderRoute'
 import { useReaderSelection } from './epub/composables/useReaderSelection'
 import { useReaderSidebarPin } from './epub/composables/useReaderSidebarPin'
 import { useReaderKeyboardShortcuts } from './epub/composables/useReaderKeyboardShortcuts'
@@ -178,6 +180,8 @@ const { chapters, expandedHrefs, activeHref, setChapters, toggleExpand } = toc
 
 const search = useSearch()
 const { results: searchResults, isSearching, search: doSearch, clear: clearSearch } = search
+// Words a full-text search result link asks to outline where it opens.
+const linkedTermMarks = useLinkedTermMarks()
 
 const selection = useReaderSelection()
 const { canPinSidebar, isSidebarPinned, toggleSidebarPinned, shouldCloseAfterNavigation } = useReaderSidebarPin(fileId)
@@ -1038,6 +1042,11 @@ onMounted(async () => {
   if (deepLinkCfi) {
     try {
       await goTo(deepLinkCfi)
+      const terms = linkedTerms(route.query.hl)
+      if (terms.length > 0 && foliateView.value) {
+        // Marking is a guide only: a failure leaves the reader at the passage, unmarked.
+        void linkedTermMarks.mark(foliateView.value as unknown as TermMarkView, deepLinkCfi, terms).catch(() => undefined)
+      }
     } catch {
       toast.error(t('reader.toast.linkedHighlightError'))
     }
@@ -1255,6 +1264,7 @@ async function hydrateSidebarLocationMeta() {
 
 function onSearchQuery(q: string) {
   if (!foliateView.value) return
+  linkedTermMarks.clear(foliateView.value as unknown as TermMarkView)
   doSearch(foliateView.value as FoliateView, q)
 }
 
@@ -1264,6 +1274,11 @@ async function openSearchWithText(text: string) {
   showSearch.value = true
   await nextTick()
   onSearchQuery(text)
+}
+
+/** Leaves the book for full-text search results across every library this reader can see. */
+function onSearchAllBooks(q: string) {
+  void router.push(textSearchPageRoute(q))
 }
 
 function onSearchClear() {
@@ -1740,6 +1755,7 @@ onUnmounted(() => {
       :navigationLocked="isNavigationLocked"
       @search="onSearchQuery"
       @clear="onSearchClear"
+      @search-all-books="onSearchAllBooks"
       @navigate="navigateSearch($event)"
       @close="closeSearch"
     />

@@ -134,6 +134,10 @@ export class CreateLibraryDto {
 
   @IsOptionalNotNull()
   @IsBoolean()
+  fullTextSearch?: boolean;
+
+  @IsOptionalNotNull()
+  @IsBoolean()
   fileWriteEnabled?: boolean;
 
   @IsOptionalNotNull()
