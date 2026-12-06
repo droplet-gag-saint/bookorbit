@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { BookChangesService } from '../../common/book-changes/book-changes.service';
 import { JobChangesService, type JobChange } from '../jobs/job-changes.service';
 import type { EpubDomService } from '../position-converter/epub-dom.service';
+import { BookTextError } from '../story-guides/text/book-text.types';
+import type { BookPassage } from './indexing/book-passages';
 import type { TextSearchIndexRepository, TextSearchFile } from './text-search-index.repository';
 import { TextSearchIndexerService } from './text-search-indexer.service';
 
@@ -22,9 +24,9 @@ function file(id: number, libraryId: number): TextSearchFile {
   };
 }
 
-function setup(libraries: Record<number, number> = {}) {
+function setup(libraries: Record<number, number> = {}, formats: Record<number, string> = {}) {
   const repository = {
-    findFile: vi.fn((id: number) => Promise.resolve(file(id, libraries[id] ?? 1))),
+    findFile: vi.fn((id: number) => Promise.resolve({ ...file(id, libraries[id] ?? 1), format: formats[id] ?? 'epub' })),
     replaceFile: vi.fn(() => Promise.resolve()),
     removeFile: vi.fn(() => Promise.resolve()),
     unwantedFileIds: vi.fn(() => Promise.resolve([] as number[])),
@@ -108,5 +110,42 @@ describe('TextSearchIndexerService runs', () => {
     release();
     await Promise.all([first, second]);
     expect(repository.unwantedFileIds).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('TextSearchIndexerService formats', () => {
+  const passage = (section: number, cfi: string | null): BookPassage => ({
+    seq: 0,
+    section,
+    startCp: 0,
+    endCp: 5,
+    words: 1,
+    chapterTitle: null,
+    cfi,
+    body: 'words',
+  });
+
+  it('reads each format its own way: EPUB in place, MOBI and AZW3 through foliate, PDF through poppler', async () => {
+    const { indexer, repository } = setup({}, { 1: 'epub', 2: 'mobi', 3: 'azw3', 4: 'pdf' });
+    const foliate = vi.fn(() => Promise.resolve({ passages: [passage(2, 'epubcfi(/6/6!/4,/2/1:0,/2/1:5)')], words: 1, full: false }));
+    const pdf = vi.fn(() => Promise.resolve({ passages: [passage(41, null)], words: 1, full: false }));
+    indexer.readers = { foliate, pdf };
+    for (const id of [1, 2, 3, 4]) indexer.enqueue({ id, libraryId: 1 });
+    await indexer.idle();
+
+    expect(foliate.mock.calls).toEqual([['/books/2.epub'], ['/books/3.epub']]);
+    expect(pdf.mock.calls).toEqual([['/books/4.epub']]);
+    const stored = new Map(repository.replaceFile.mock.calls.map(([row, passages]) => [(row as { fileId: number }).fileId, passages]));
+    expect(stored.get(1)).toEqual([]);
+    expect(stored.get(4)).toEqual([{ ...passage(41, null), fileId: 4, bookId: 40 }]);
+  });
+
+  it('records a file past the reading limits as too large, with nothing indexed', async () => {
+    const { indexer, repository } = setup({}, { 5: 'azw3' });
+    indexer.readers = { foliate: () => Promise.reject(new BookTextError('too-large', 'file is 600 MB')), pdf: vi.fn() };
+    indexer.enqueue({ id: 5, libraryId: 1 });
+    await indexer.idle();
+    expect(repository.replaceFile).toHaveBeenCalledWith(expect.objectContaining({ fileId: 5, outcome: 'too-large', passages: 0 }), []);
+    expect(indexer.lastRun()).toMatchObject({ done: 1, failed: 0 });
   });
 });

@@ -6,7 +6,11 @@ import { sanitizeLogValue } from '../../common/utils/log-sanitize.utils';
 import type { NewTextSearchPassageRow } from '../../db/schema';
 import { JobChangesService } from '../jobs/job-changes.service';
 import { EpubDomService } from '../position-converter/epub-dom.service';
+import { BookTextError } from '../story-guides/text/book-text.types';
 import { BookPassageBuilder, TEXT_SEARCH_INDEX_VERSION } from './indexing/book-passages';
+import { readFoliatePassagesInWorker, type ReadPassages } from './indexing/foliate-passages';
+import { readPdfPassages } from './indexing/pdf-passages';
+import { FOLIATE_TEXT_FORMATS } from './text-search.constants';
 import { TextSearchIndexRepository, type QueuedFile, type TextSearchFile } from './text-search-index.repository';
 
 const EVENT = 'text_search.index';
@@ -35,6 +39,12 @@ export interface FinishedIndexRun {
   failed: number;
 }
 
+/** How the index reads the formats that are not EPUB; replaced in tests. */
+export interface PassageReaders {
+  foliate(absolutePath: string): Promise<ReadPassages>;
+  pdf(absolutePath: string): Promise<ReadPassages>;
+}
+
 function errorFields(error: unknown): string {
   const name = error instanceof Error ? error.name : 'Error';
   const message = error instanceof Error ? error.message : String(error);
@@ -61,6 +71,7 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
   private stopListening: (() => void) | null = null;
   private stopped = false;
+  readers: PassageReaders = { foliate: readFoliatePassagesInWorker, pdf: readPdfPassages };
 
   constructor(
     private readonly repository: TextSearchIndexRepository,
@@ -161,26 +172,35 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
     }
     if (this.run) this.run.current = { libraryId: file.libraryId, bookId: file.bookId, title: file.title };
     const started = Date.now();
-    const builder = new BookPassageBuilder();
+    let read: ReadPassages = { passages: [], words: 0, full: false };
     let outcome: Outcome = 'indexed';
     try {
-      await this.epubDom.forEachChapter(file.absolutePath, async (section, doc, tocTitle) => {
-        builder.add(section, doc, tocTitle);
-        // A long book is read in turns, so requests are never kept waiting behind it.
-        await new Promise<void>((resolve) => setImmediate(resolve));
-      });
-      if (builder.full) outcome = 'too-large';
+      read = await this.readPassages(file);
+      if (read.full) outcome = 'too-large';
     } catch (error) {
-      outcome = 'unreadable';
+      // A file past the reading limits is refused before any of it is read.
+      outcome = error instanceof BookTextError && error.reason === 'too-large' ? 'too-large' : 'unreadable';
       this.logger.warn(`[${EVENT}] [fail] fileId=${fileId} durationMs=${Date.now() - started} ${errorFields(error)} - reading the book failed`);
     }
-    const passages: NewTextSearchPassageRow[] =
-      outcome === 'unreadable' ? [] : builder.passages.map((passage) => ({ fileId, bookId: file.bookId, ...passage }));
-    await this.repository.replaceFile(this.fileRow(file, outcome, passages.length, builder.words), passages);
+    const passages: NewTextSearchPassageRow[] = read.passages.map((passage) => ({ fileId, bookId: file.bookId, ...passage }));
+    await this.repository.replaceFile(this.fileRow(file, outcome, passages.length, read.words), passages);
     this.logger.debug(
       `[${EVENT}] [end] fileId=${fileId} bookId=${file.bookId} durationMs=${Date.now() - started} outcome=${outcome} passages=${passages.length} - book indexed`,
     );
     return outcome;
+  }
+
+  /** One file's passages, read the way its format needs. */
+  private async readPassages(file: TextSearchFile): Promise<ReadPassages> {
+    if (file.format === 'pdf') return await this.readers.pdf(file.absolutePath);
+    if (file.format && FOLIATE_TEXT_FORMATS.has(file.format)) return await this.readers.foliate(file.absolutePath);
+    const builder = new BookPassageBuilder();
+    await this.epubDom.forEachChapter(file.absolutePath, async (section, doc, tocTitle) => {
+      builder.add(section, doc, tocTitle);
+      // A long book is read in turns, so requests are never kept waiting behind it.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    });
+    return { passages: builder.passages, words: builder.words, full: builder.full };
   }
 
   private fileRow(file: TextSearchFile, outcome: Outcome, passages: number, words: number) {

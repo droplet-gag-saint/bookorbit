@@ -28,7 +28,7 @@ interface FoliateTocItem {
   subitems?: FoliateTocItem[] | null;
 }
 
-interface FoliateBook {
+export interface FoliateBook {
   sections: FoliateSection[];
   toc?: FoliateTocItem[] | null;
   metadata?: { language?: string | string[] | null } | null;
@@ -86,7 +86,7 @@ export function cssEscape(value: unknown): string {
   return out;
 }
 
-async function openBook(blob: Blob, foliateDir: string, limits: BookTextLimits): Promise<{ kind: BookTextKind; book: FoliateBook }> {
+export async function openBook(blob: Blob, foliateDir: string, limits: BookTextLimits): Promise<{ kind: BookTextKind; book: FoliateBook }> {
   const head = new Uint8Array(await blob.slice(0, 4).arrayBuffer());
   if (head[0] === 0x50 && head[1] === 0x4b) {
     const zip = await importFoliate<ZipModule>(foliateDir, 'vendor/zip.js');
@@ -150,7 +150,7 @@ interface MobiModule {
   MOBI: new (options: { unzlib: unknown }) => { open(blob: Blob): Promise<FoliateBook> };
 }
 
-async function sectionTitles(book: FoliateBook): Promise<Map<number, string[]>> {
+export async function sectionTitles(book: FoliateBook): Promise<Map<number, string[]>> {
   const titles = new Map<number, string[]>();
   const visit = async (items: FoliateTocItem[] | null | undefined): Promise<void> => {
     for (const item of items ?? []) {

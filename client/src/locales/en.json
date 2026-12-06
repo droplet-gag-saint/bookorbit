@@ -21646,6 +21646,7 @@
     "noResults": "No book contains those words.",
     "corrected": "No book contains “{word}”, so this also searched for {alternatives}.",
     "openPassage": "Open here in the reader",
+    "page": "Page {page}",
     "morePassages": "{count, plural, one {Show the matching passage} other {Show all # matching passages}}",
     "fewerPassages": "Show the best passage only",
     "passagesFailed": "Could not load the other passages. Try again."

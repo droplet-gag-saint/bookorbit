@@ -25,17 +25,28 @@ export function snippetTerms(snippet: string): string[] {
 
 /**
  * Opens the reader on a matching passage in Peek mode, so looking something up leaves the reading
- * position and status alone, with the matched words to mark there. Without a CFI the reader opens
- * where the reader left off.
+ * position and status alone, with the matched words to mark there. A PDF opens at the passage's page.
+ * Without either the reader opens where the reader left off.
  */
-export function textSearchReaderRoute(hit: Pick<TextSearchHit, 'bookId' | 'fileId' | 'format' | 'cfi' | 'snippet'>): RouteLocationRaw {
+export function textSearchReaderRoute(hit: Pick<TextSearchHit, 'bookId' | 'fileId' | 'format' | 'section' | 'cfi' | 'snippet'>): RouteLocationRaw {
   const query: Record<string, string> = { format: hit.format, mode: 'peek' }
-  if (hit.cfi) {
+  if (hit.format === 'pdf') {
+    query.page = String(hit.section + 1)
+  } else if (hit.cfi) {
     query.cfi = hit.cfi
     const terms = snippetTerms(hit.snippet)
     if (terms.length > 0) query.hl = terms.join(' ')
   }
   return { name: 'reader', params: { bookId: hit.bookId, fileId: hit.fileId }, query }
+}
+
+/** Where in the book a passage is: its chapter, or for a PDF its page. */
+export function passagePlace(
+  hit: Pick<TextSearchHit, 'format' | 'section' | 'chapterTitle'>,
+  t: (key: string, values: Record<string, unknown>) => string,
+): string | null {
+  if (hit.chapterTitle) return hit.chapterTitle
+  return hit.format === 'pdf' ? t('textSearch.page', { page: hit.section + 1 }) : null
 }
 
 export function textSearchPageRoute(q: string): RouteLocationRaw {

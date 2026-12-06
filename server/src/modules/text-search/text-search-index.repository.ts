@@ -59,8 +59,17 @@ export interface IndexSizes {
   other: number;
 }
 
-/** The file rows the index covers: book content in a format it reads. */
-const eligible = and(eq(bookFiles.role, 'content'), inArray(bookFiles.format, [...TEXT_SEARCH_FORMATS]))!;
+const FORMAT_ORDER = sql.raw(`array[${TEXT_SEARCH_FORMATS.map((format) => `'${format}'`).join(', ')}]::text[]`);
+
+/** No other content file of the same book is in a better format, or in the same one with a lower id. */
+const bestOfItsBook = sql`not exists (
+  select 1 from book_files better
+  where better.book_id = ${bookFiles.bookId} and better.role = 'content' and better.id <> ${bookFiles.id}
+    and (array_position(${FORMAT_ORDER}, better.format::text), better.id)
+      < (array_position(${FORMAT_ORDER}, ${bookFiles.format}::text), ${bookFiles.id}))`;
+
+/** The file rows the index covers: book content in a format it reads, one file a book. */
+const eligible = and(eq(bookFiles.role, 'content'), inArray(bookFiles.format, [...TEXT_SEARCH_FORMATS]), bestOfItsBook)!;
 
 @Injectable()
 export class TextSearchIndexRepository {
@@ -118,7 +127,10 @@ export class TextSearchIndexRepository {
       .limit(limit);
   }
 
-  /** Indexed files that no longer belong: their library turned full-text search off, or they changed format or role. */
+  /**
+   * Indexed files that no longer belong: their library turned full-text search off, they changed format
+   * or role, or their book gained a file in a better format.
+   */
   async unwantedFileIds(afterFileId: number, limit: number): Promise<number[]> {
     const rows = await this.db
       .select({ id: textSearchFiles.fileId })

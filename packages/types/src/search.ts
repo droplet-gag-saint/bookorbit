@@ -30,15 +30,15 @@ export type TextSearchHit = {
   passageId: string;
   bookId: number;
   fileId: number;
-  /** The file's format, `epub` or `kepub`, for opening it in the reader. */
+  /** The file's format, for opening it in the reader. */
   format: string;
   book: BookCard;
-  /** Zero-based spine index of the passage's section. */
+  /** Zero-based index of the passage's section: its spine item, or for a PDF its page. */
   section: number;
   chapterTitle: string | null;
   /** HTML-escaped text with the matched words in `<mark>` tags, and no other markup. */
   snippet: string;
-  /** The passage as an EPUB CFI range, for opening the reader there. */
+  /** The passage as an EPUB CFI range, for opening the reader there; null for a PDF, which opens at its page. */
   cfi: string | null;
   /** Passages in this book that matched, when grouped by book; 1 otherwise. */
   matchCount: number;

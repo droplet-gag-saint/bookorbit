@@ -31,8 +31,9 @@ export const textSearchFiles = pgTable(
 );
 
 /**
- * About 250 words of one file, never crossing a section. `startCp` and `endCp` are code point offsets
- * into the section's collapsed text, and `cfi` is the same span as a range CFI the reader opens.
+ * About 250 words of one file, never crossing a section: a spine item, or a page of a PDF. `startCp`
+ * and `endCp` are code point offsets into the section's collapsed text, and `cfi` is the same span as
+ * a range CFI the reader opens; a PDF passage has none and opens at its page.
  */
 export const textSearchPassages = pgTable(
   'text_search_passages',

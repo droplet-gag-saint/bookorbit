@@ -20,7 +20,7 @@ import { formatNumber, formatPercent } from '@/i18n/formatters'
 import { useCommandPalette } from '../composables/useCommandPalette'
 import { useCommandPaletteResults, type PaletteItem, type PaletteTab } from '../composables/useCommandPaletteResults'
 import TextSearchSnippet from '@/features/text-search/components/TextSearchSnippet.vue'
-import { textSearchReaderRoute } from '@/features/text-search/lib/textSearchReaderRoute'
+import { passagePlace, textSearchReaderRoute } from '@/features/text-search/lib/textSearchReaderRoute'
 import { highlightSegments } from '../lib/highlight'
 import { seriesLocation } from '@/features/series/lib/series-location'
 import { seriesPlaceLabel } from '@/features/series/lib/series-place-label'
@@ -445,7 +445,7 @@ const highlightClass = 'rounded-[2px] bg-(--shell-accent-tint) font-semibold tex
                 <span class="min-w-0 flex-1">
                   <span class="block truncate text-[14px] font-medium text-foreground">
                     {{ item.hit.book.title }}
-                    <span v-if="item.hit.chapterTitle" class="font-normal text-muted-foreground">· {{ item.hit.chapterTitle }}</span>
+                    <span v-if="passagePlace(item.hit, t)" class="font-normal text-muted-foreground">· {{ passagePlace(item.hit, t) }}</span>
                   </span>
                   <span class="mt-0.5 line-clamp-2 text-[13px] text-muted-foreground">
                     <TextSearchSnippet :snippet="item.hit.snippet" />

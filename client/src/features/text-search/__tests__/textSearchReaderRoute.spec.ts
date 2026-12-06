@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { READER_MARK_MAX_TERMS, snippetTerms, textSearchReaderRoute } from '../lib/textSearchReaderRoute'
+import { passagePlace, READER_MARK_MAX_TERMS, snippetTerms, textSearchReaderRoute } from '../lib/textSearchReaderRoute'
 
 describe('textSearchReaderRoute', () => {
   it('opens the passage in Peek mode, in its own format, with the matched words to mark', () => {
@@ -8,6 +8,7 @@ describe('textSearchReaderRoute', () => {
         bookId: 4,
         fileId: 12,
         format: 'kepub',
+        section: 3,
         cfi: 'epubcfi(/6/8!/4/2,/1:0,/3:57)',
         snippet: 'put the <mark>Babel</mark> <mark>fish</mark> in your <mark>ear</mark>',
       }),
@@ -19,11 +20,29 @@ describe('textSearchReaderRoute', () => {
   })
 
   it('opens the book without a position or marks when the passage has none', () => {
-    expect(textSearchReaderRoute({ bookId: 4, fileId: 12, format: 'epub', cfi: null, snippet: 'the <mark>fish</mark>' })).toEqual({
+    expect(textSearchReaderRoute({ bookId: 4, fileId: 12, format: 'epub', section: 0, cfi: null, snippet: 'the <mark>fish</mark>' })).toEqual({
       name: 'reader',
       params: { bookId: 4, fileId: 12 },
       query: { format: 'epub', mode: 'peek' },
     })
+  })
+
+  it("opens a PDF at the passage's page", () => {
+    expect(textSearchReaderRoute({ bookId: 4, fileId: 12, format: 'pdf', section: 41, cfi: null, snippet: 'the <mark>fish</mark>' })).toEqual({
+      name: 'reader',
+      params: { bookId: 4, fileId: 12 },
+      query: { format: 'pdf', mode: 'peek', page: '42' },
+    })
+  })
+})
+
+describe('passagePlace', () => {
+  const t = (key: string, values: Record<string, unknown>) => `${key}:${String(values.page)}`
+
+  it('names the chapter, or for a PDF without one the page', () => {
+    expect(passagePlace({ format: 'mobi', section: 4, chapterTitle: 'Chapter V' }, t)).toBe('Chapter V')
+    expect(passagePlace({ format: 'pdf', section: 41, chapterTitle: null }, t)).toBe('textSearch.page:42')
+    expect(passagePlace({ format: 'epub', section: 4, chapterTitle: null }, t)).toBeNull()
   })
 })
 

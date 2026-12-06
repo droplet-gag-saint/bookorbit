@@ -1,4 +1,7 @@
 import { randomUUID } from 'crypto';
+import { copyFile, stat } from 'fs/promises';
+import { join } from 'path';
+
 import { eq } from 'drizzle-orm';
 
 import type { TextSearchResponse, TextSearchStatus } from '@bookorbit/types';
@@ -21,6 +24,7 @@ import {
   type TestUserSession,
 } from './e2e/reader-state-isolation/reader-state-isolation-harness';
 
+const AZW3 = join(__dirname, '..', 'src', 'modules', 'story-guides', 'test-fixtures', 'a-study-in-scarlet.azw3');
 const TEXT = 'The quartermaster counted forty-two barrels of pickled herring on the quay before dawn, and then counted them again.';
 
 describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
@@ -117,6 +121,48 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
       await setStatus('present');
     }
     expect((await search(reader.accessToken, 'pickled herring quay')).hits.some((hit) => hit.bookId === book.bookId)).toBe(true);
+  });
+
+  it('indexes one file a book, in the best format it has, and reads an AZW3 when that is the best', async () => {
+    const [epub] = await ctx.db.select().from(schema.bookFiles).where(eq(schema.bookFiles.id, book.bookFileId));
+    const path = join(library.folderPath, 'herring.azw3');
+    await copyFile(AZW3, path);
+    const [azw3] = await ctx.db
+      .insert(schema.bookFiles)
+      .values({
+        bookId: book.bookId,
+        libraryFolderId: epub!.libraryFolderId,
+        absolutePath: path,
+        ino: 0n,
+        sizeBytes: (await stat(path)).size,
+        format: 'azw3',
+      })
+      .returning({ id: schema.bookFiles.id });
+    const indexedFiles = async () =>
+      (
+        await ctx.db
+          .select({ fileId: schema.textSearchFiles.fileId })
+          .from(schema.textSearchFiles)
+          .where(eq(schema.textSearchFiles.bookId, book.bookId))
+      ).map((row) => row.fileId);
+    const setEpubRole = (role: 'content' | 'supplement') =>
+      ctx.db.update(schema.bookFiles).set({ role }).where(eq(schema.bookFiles.id, book.bookFileId));
+    try {
+      await reindex();
+      expect(await indexedFiles()).toEqual([book.bookFileId]);
+
+      await setEpubRole('supplement');
+      await reindex();
+      expect(await indexedFiles()).toEqual([azw3!.id]);
+      const hit = (await search(reader.accessToken, 'Afghanistan perceive')).hits.find((candidate) => candidate.bookId === book.bookId);
+      expect(hit).toMatchObject({ fileId: azw3!.id, format: 'azw3' });
+      expect(hit?.cfi).toMatch(/^epubcfi\(\/6\/\d+!\/4/);
+    } finally {
+      await setEpubRole('content');
+      await ctx.db.delete(schema.bookFiles).where(eq(schema.bookFiles.id, azw3!.id));
+      await reindex();
+    }
+    expect(await indexedFiles()).toEqual([book.bookFileId]);
   });
 
   it('drops the library from the index when full-text search is turned off', async () => {
