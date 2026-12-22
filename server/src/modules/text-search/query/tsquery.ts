@@ -8,6 +8,11 @@ export function tsqueryLexemes(tsquery: TsQueryText): string[] {
   return [...tsquery.matchAll(LEXEME)].map((match) => match[1].replaceAll("''", "'"));
 }
 
+/** The lexemes of each alternative of an `orTsQuery`. */
+export function alternativesOf(tsquery: TsQueryText): string[][] {
+  return tsquery.split(' | ').map(tsqueryLexemes);
+}
+
 /** A word already in the index, as a tsquery. */
 export function wordTsQuery(word: string): TsQueryText {
   return `'${word.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`;

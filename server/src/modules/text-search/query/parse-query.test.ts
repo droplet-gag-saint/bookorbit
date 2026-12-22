@@ -19,6 +19,11 @@ describe('parseTextQuery', () => {
     expect(parseTextQuery('petit-beurre apollo-11 10-12').terms).toEqual(['petit', 'beurre', 'apollo', '11', '10-12']);
   });
 
+  it('splits a run of words written without spaces', () => {
+    expect(parseTextQuery('船长苹果').terms).toEqual(['船长', '苹果']);
+    expect(parseTextQuery('กัปตันนับปลา').terms).toEqual(['กัปตัน', 'นับ', 'ปลา']);
+  });
+
   it('reads an unclosed quote to the end, and a lone minus as nothing', () => {
     expect(parseTextQuery('"the clocks were striking - ').phrases).toEqual(['the clocks were striking -']);
     expect(parseTextQuery('babel - fish')).toMatchObject({ terms: ['babel', 'fish'], excludedTerms: [] });

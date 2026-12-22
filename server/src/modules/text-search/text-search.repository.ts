@@ -4,9 +4,10 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { DB } from '../../db';
 import * as schema from '../../db/schema';
+import { hasLetters, joinLetters, separateLetters } from './letters';
 import type { VocabCandidate } from './query/corrections';
 import { FALLBACK_STEMMER, stemmerNames } from './query/stemmers';
-import type { TsQueryText } from './query/tsquery';
+import { alternativesOf, type TsQueryText } from './query/tsquery';
 import { TEXT_SEARCH_CONFIG } from './text-search.constants';
 
 type Db = NodePgDatabase<typeof schema>;
@@ -16,7 +17,10 @@ export type SearchTx = Parameters<Parameters<Db['transaction']>[0]>[0];
 const TSVECTOR = sql.raw(`to_tsvector('${TEXT_SEARCH_CONFIG}'::regconfig, p.body)`);
 const HIGHLIGHT_START = '\u0002';
 const HIGHLIGHT_STOP = '\u0003';
-const HEADLINE_OPTIONS = `StartSel=${HIGHLIGHT_START}, StopSel=${HIGHLIGHT_STOP}, MaxWords=35, MinWords=15, ShortWord=3, MaxFragments=2, FragmentDelimiter=" … "`;
+const HEADLINE_OPTIONS = `StartSel=${HIGHLIGHT_START}, StopSel=${HIGHLIGHT_STOP}, MaxFragments=2, FragmentDelimiter=" … "`;
+const WORDS_HEADLINE = `${HEADLINE_OPTIONS}, MaxWords=35, MinWords=15, ShortWord=3`;
+/** Where a letter is a word, more of them, and none too short to begin or end with. */
+const LETTERS_HEADLINE = `${HEADLINE_OPTIONS}, MaxWords=60, MinWords=25, ShortWord=0`;
 /** A search that takes longer than this is cut off rather than holding a connection. */
 const STATEMENT_TIMEOUT_MS = 10_000;
 /** Passages ranked for one book when results are grouped by book. */
@@ -74,10 +78,13 @@ function intList(ids: readonly number[]): SQL {
   );
 }
 
-/** Escapes a snippet for HTML and turns the highlight markers into `<mark>` tags: the only markup it carries. */
-export function snippetHtml(raw: string | null): string {
+/**
+ * Escapes a snippet for HTML and turns the highlight markers into `<mark>` tags: the only markup it carries.
+ * Postgres marks each letter of `letterWords` wherever it is, so those are marked again as whole words.
+ */
+export function snippetHtml(raw: string | null, letterWords: readonly string[][] = []): string {
   if (!raw) return '';
-  return raw
+  return joinLetters(raw, letterWords, HIGHLIGHT_START, HIGHLIGHT_STOP)
     .replaceAll('&', '&amp;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
@@ -110,7 +117,7 @@ export class TextSearchRepository {
     if (words.length === 0) return [];
     const result = await tx.execute<{ q: string }>(
       sql`select phraseto_tsquery(${TEXT_SEARCH_CONFIG}::regconfig, w)::text as q from unnest(array[${sql.join(
-        words.map((word) => sql`${word}::text`),
+        words.map((word) => sql`${separateLetters(word)}::text`),
         sql`, `,
       )}]) with ordinality t(w, i) order by i`,
     );
@@ -217,6 +224,7 @@ export class TextSearchRepository {
     const libraryFilter = stage.libraryIds.length > 0 ? sql` and books.library_id in (${intList(stage.libraryIds)})` : sql``;
     const visible = stage.visible ? sql` and ${stage.visible}` : sql``;
     const combine = stage.combine === 'max' ? sql.raw('max') : sql.raw('sum');
+    const letterWords = alternativesOf(stage.highlightQuery).filter((lexemes) => lexemes.some(hasLetters));
     // Enough candidates for every row the page needs, or later pages of a long result list come up empty.
     const wanted = stage.offset + stage.limit;
     const candidates = Math.max(stage.rerank, stage.group === 'book' ? wanted * CANDIDATES_PER_BOOK : wanted);
@@ -267,7 +275,7 @@ export class TextSearchRepository {
         limit ${stage.limit} offset ${stage.offset})
       select page.file_id, page.seq, page.book_id, page.match_count::int as match_count, page.score::float8 as score,
              (${total})::int as total, p.section, p.chapter_title, p.cfi, f.format,
-             ts_headline(${TEXT_SEARCH_CONFIG}::regconfig, p.body, ${stage.highlightQuery}::tsquery, ${HEADLINE_OPTIONS}) as snippet
+             ts_headline(${TEXT_SEARCH_CONFIG}::regconfig, p.body, ${stage.highlightQuery}::tsquery, ${letterWords.length > 0 ? LETTERS_HEADLINE : WORDS_HEADLINE}) as snippet
       from page join text_search_passages p using (file_id, seq) join book_files f on f.id = page.file_id
       order by page.score desc, page.book_id, page.file_id, page.seq`);
 
@@ -282,7 +290,7 @@ export class TextSearchRepository {
       section: Number(row.section),
       chapterTitle: row.chapter_title,
       cfi: row.cfi,
-      snippet: snippetHtml(row.snippet),
+      snippet: snippetHtml(row.snippet, letterWords),
     }));
   }
 

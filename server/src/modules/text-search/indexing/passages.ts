@@ -1,3 +1,5 @@
+import { LETTERS_END, WORD } from '../letters';
+
 export const PASSAGE_TARGET_WORDS = 250;
 export const PASSAGE_MIN_WORDS = 100;
 export const PASSAGE_MAX_WORDS = 400;
@@ -10,9 +12,8 @@ export interface TextSpan {
   chapter: string | null;
 }
 
-const WORD = /\S+/gu;
 // A sentence ends at . ! ? or …, then any closing quotes or brackets, then space before what can start one.
-const SENTENCE_END = /(?<=[.!?…])["'”’)\]]*\s+(?=["'“‘([]?[\p{Lu}\p{N}])/gu;
+const SENTENCE_END = new RegExp(String.raw`(?<=[.!?…])["'”’)\]]*\s+(?=["'“‘([]?[\p{Lu}\p{N}])|${LETTERS_END}`, 'gu');
 
 export function countWords(text: string, start = 0, end = text.length): number {
   return text.slice(start, end).match(WORD)?.length ?? 0;
@@ -29,7 +30,7 @@ export function sentenceSpans(text: string, start: number, end: number): Array<[
   const slice = text.slice(start, end);
   let from = 0;
   for (const match of slice.matchAll(SENTENCE_END)) {
-    const closing = match[0].search(/\s/u);
+    const closing = Math.max(match[0].search(/\s/u), 0);
     spans.push([start + from, start + match.index + closing]);
     from = match.index + match[0].length;
   }

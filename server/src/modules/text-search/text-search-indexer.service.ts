@@ -14,6 +14,7 @@ import { readEpubPassagesInWorker } from './indexing/epub-passages';
 import { readFoliatePassagesInWorker, type ReadPassages } from './indexing/foliate-passages';
 import { readPdfPassages } from './indexing/pdf-passages';
 import { ReaderUnavailableError } from './indexing/read-errors';
+import { separateLetters } from './letters';
 import { FOLIATE_TEXT_FORMATS } from './text-search.constants';
 import { TextSearchIndexRepository, type QueuedFile, type TextSearchFile } from './text-search-index.repository';
 
@@ -238,7 +239,12 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
       );
       if (retry) return this.retryLater(file);
     }
-    const passages: NewTextSearchPassageRow[] = read.passages.map((passage) => ({ fileId, bookId: file.bookId, ...passage }));
+    const passages: NewTextSearchPassageRow[] = read.passages.map((passage) => ({
+      fileId,
+      bookId: file.bookId,
+      ...passage,
+      body: separateLetters(passage.body),
+    }));
     try {
       await this.repository.replaceFile(this.fileRow(file, outcome, passages.length, read.words), passages);
     } catch (error) {

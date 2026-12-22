@@ -29,6 +29,15 @@ describe('sentenceSpans', () => {
 });
 
 describe('packPassages', () => {
+  it('counts letters where no spaces part the words, and cuts at the end of a sentence', () => {
+    const text = '船长在黎明前数了四十二桶腌鲱鱼。他说：“够了！”'.repeat(60);
+    const passages = packPassages(text, blocksOf(text, [text]));
+    expect(passages.length).toBeGreaterThan(3);
+    expect(passages.every((passage) => passage.words <= PASSAGE_MAX_WORDS)).toBe(true);
+    expect(passages.map((passage) => text.slice(passage.start, passage.end)).join('')).toBe(text);
+    expect(passages.every((passage) => /[。”]$/.test(text.slice(passage.start, passage.end)))).toBe(true);
+  });
+
   it('fills passages towards the target and never past the maximum', () => {
     const paragraphs = Array.from({ length: 20 }, () => PARAGRAPH);
     const text = paragraphs.join(' ');

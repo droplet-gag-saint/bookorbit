@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto';
-import { copyFile, stat } from 'fs/promises';
+import { copyFile, rm, stat } from 'fs/promises';
 import { join } from 'path';
 
 import { eq, inArray, sql } from 'drizzle-orm';
@@ -158,6 +158,36 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
     const result = await search(reader.accessToken, 'herrings barrel');
     expect(result.hits.map((hit) => hit.bookId)).toEqual([book.bookId]);
     expect(result.hits[0]?.snippet).toContain('<mark>barrels</mark>');
+  });
+
+  it('finds words and exact phrases in scripts written without spaces, and in Korean', async () => {
+    const path = await createEpubFixture(library.folderPath, 'letters.epub', {
+      title: `Letters ${randomUUID()}`,
+      bodyText:
+        '船长在黎明前数了四十二桶腌鲱鱼，然后回到船上。船長は夜明け前に桜の木の下で熱いスープを飲んだ。กัปตันนับถังปลาเฮอริ่งก่อนรุ่งสาง 선장은 새벽에 청어를 세었다.',
+    });
+    await triggerAndWaitForLibraryScan(ctx, library.libraryId);
+    const { bookId } = await locateBookByAbsolutePath(ctx, path);
+    await reindex();
+    try {
+      for (const [q, marked] of [
+        ['鲱鱼船长', '<mark>鲱鱼</mark>'],
+        ['スープ 桜', '<mark>スープ</mark>'],
+        ['ปลากัปตัน', '<mark>กัปตัน</mark>'],
+        ['청어 선장', '<mark>선장</mark>은'],
+        ['"熱いスープ"', '<mark>熱いスープ</mark>'],
+      ]) {
+        const { hits } = await search(reader.accessToken, q!);
+        expect({ q, books: hits.map((hit) => hit.bookId) }).toEqual({ q, books: [bookId] });
+        expect(hits[0]?.snippet).toContain(marked);
+        expect(hits[0]?.snippet).not.toContain('\u001f');
+      }
+      for (const q of ['"鱼鲱"', '"プース"', '"ปลาถัง"', '"장선"', '"桜木"']) expect((await search(reader.accessToken, q)).hits).toEqual([]);
+    } finally {
+      await ctx.db.delete(schema.books).where(eq(schema.books.id, bookId));
+      await rm(path);
+      await reindex();
+    }
   });
 
   it('keeps a quoted phrase as typed, forms aside', async () => {

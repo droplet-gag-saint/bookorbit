@@ -206,6 +206,14 @@ describe('TextSearchIndexerService failures', () => {
     expect(context.indexer.retryingByLibrary().size).toBe(0);
   });
 
+  it('separates the letters of a script without spaces, whatever the format', async () => {
+    const { indexer, repository, readers } = setup({}, { 1: 'pdf' });
+    const passage = { seq: 0, section: 0, startCp: 0, endCp: 2, words: 2, chapterTitle: null, cfi: null, body: '船长' };
+    readers.pdf.mockResolvedValue({ passages: [passage] as never[], words: 2, full: false });
+    await indexer.indexFile(1);
+    expect(repository.replaceFile).toHaveBeenCalledWith(expect.anything(), [expect.objectContaining({ body: '船\u001f长' })]);
+  });
+
   it('never blames the book when the reader itself cannot start', async () => {
     const { indexer, repository, readers } = setup({}, { 1: 'pdf' });
     readers.pdf.mockRejectedValue(new ReaderUnavailableError('spawn pdftotext ENOENT'));

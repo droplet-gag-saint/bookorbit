@@ -1,3 +1,5 @@
+import { splitWords } from '../letters';
+
 /** A search box query split into its parts: plain words, "quoted phrases" and -excluded ones. */
 export interface ParsedTextQuery {
   terms: string[];
@@ -31,7 +33,7 @@ export function parseTextQuery(q: string): ParsedTextQuery {
     if (!clean) continue;
     // Left whole: leaving out "d'amande" must not leave out every "d".
     if (excluded) parsed.excludedTerms.push(clean);
-    else parsed.terms.push(...clean.split(WORD_JOINER).filter(Boolean));
+    else parsed.terms.push(...clean.split(WORD_JOINER).filter(Boolean).flatMap(splitWords));
   }
   return parsed;
 }

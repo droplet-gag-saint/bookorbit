@@ -295,7 +295,7 @@ export class TextSearchService {
   private async correct(tx: SearchTx, terms: Unit[], passages: number, stemmers: readonly string[], isVisible: IsVisible): Promise<boolean> {
     const unknown: Unit[] = [];
     for (const unit of terms) {
-      if (!isCorrectable(unit.raw) || (unit.df > 0 && (await isVisible(unit.tsquery)))) continue;
+      if (!isCorrectable(unit.raw) || (unit.lexemes.length > 1 && !unit.anyOf) || (unit.df > 0 && (await isVisible(unit.tsquery)))) continue;
       const candidates = await this.repository.vocabCandidates(tx, unit.word);
       unit.corrections = await pickCorrections(unit.word, candidates, (candidate) => isVisible(wordTsQuery(candidate)));
       unknown.push(unit);
