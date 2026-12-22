@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const spawn = vi.hoisted(() => vi.fn());
 vi.mock('child_process', () => ({ spawn }));
 
-import { pageBlocks, pdfPassages, readPdfPages } from './pdf-passages';
+import { isScannedPdf, pageBlocks, pdfPassages, readPdfPages } from './pdf-passages';
 
 /** A pdftotext that writes `output` and exits with `code`. */
 function fakePdftotext(output: string, code = 0) {
@@ -72,5 +72,14 @@ describe('readPdfPages', () => {
   it('counts a PDF poppler cannot read as unreadable', async () => {
     fakePdftotext('', 1);
     await expect(readPdfPages('/books/locked.pdf')).rejects.toMatchObject({ reason: 'unreadable' });
+  });
+});
+
+describe('isScannedPdf', () => {
+  const text = 'A page of a real book, with enough words on it to be worth searching.';
+
+  it('tells a scan with a typed cover from a book with picture pages', () => {
+    expect(isScannedPdf([text, ...Array<string>(30).fill('\n12\n')])).toBe(true);
+    expect(isScannedPdf([text, '', '', text, ''])).toBe(false);
   });
 });

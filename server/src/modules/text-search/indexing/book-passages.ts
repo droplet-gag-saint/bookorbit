@@ -4,7 +4,7 @@ import { chapterBlocks } from './chapter-blocks';
 import { packPassages } from './passages';
 
 /** Raise when the passage rules change, so every file is read again. */
-export const TEXT_SEARCH_INDEX_VERSION = 1;
+export const TEXT_SEARCH_INDEX_VERSION = 2;
 
 /** A book is indexed up to this much text; an omnibus past it is searchable up to that point. */
 export const MAX_INDEXED_CHARS = 30_000_000;

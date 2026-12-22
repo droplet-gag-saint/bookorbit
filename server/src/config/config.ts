@@ -61,6 +61,13 @@ export const djvuConfig = registerAs('djvu', () => ({
   cacheBytes: parsePositiveInteger(process.env.DJVU_CACHE_BYTES, 64 * 1024 * 1024),
 }));
 
+export const textSearchOcrConfig = registerAs('textSearchOcr', () => ({
+  /** Tesseract language codes joined by `+`, such as `eng+fra`. Empty turns text recognition off. */
+  languages: process.env.TEXT_SEARCH_OCR_LANGUAGES?.trim() ?? '',
+  /** Share of the time spent reading; the rest is pauses between pages. */
+  loadPercent: parsePositiveInteger(process.env.TEXT_SEARCH_OCR_LOAD_PERCENT, 50),
+}));
+
 export const audiolessEpubConfig = registerAs('audiolessEpub', () => ({
   maxConcurrentBuilds: parsePositiveInteger(process.env.AUDIOLESS_EPUB_MAX_CONCURRENT_BUILDS, 2),
   maxSourceEntries: parsePositiveInteger(process.env.AUDIOLESS_EPUB_MAX_SOURCE_ENTRIES, 50_000),

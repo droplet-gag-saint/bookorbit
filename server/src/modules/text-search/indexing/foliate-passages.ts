@@ -14,6 +14,10 @@ export interface ReadPassages {
   words: number;
   /** The book reached the indexed text limit and was read only up to it. */
   full: boolean;
+  /** Pages of a PDF. */
+  pages?: number;
+  /** A PDF whose pages are pictures: it has next to no text to index. */
+  scanned?: boolean;
 }
 
 const XHTML = 'application/xhtml+xml';

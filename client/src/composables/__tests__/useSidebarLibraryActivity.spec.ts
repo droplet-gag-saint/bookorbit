@@ -28,7 +28,7 @@ vi.mock('@/features/text-search/composables/useTextSearchStatus', () => ({
 
 function indexed(library: Partial<TextSearchLibraryStatus>): TextSearchStatus {
   return {
-    libraries: [{ libraryId: 1, files: 300, indexed: 0, failed: 0, passages: 0, queued: 0, bytes: 0, lastIndexedAt: null, ...library }],
+    libraries: [{ libraryId: 1, files: 300, indexed: 0, failed: 0, scanned: 0, passages: 0, queued: 0, bytes: 0, lastIndexedAt: null, ...library }],
     pending: library.queued ?? 0,
     bytes: 0,
     run: null,

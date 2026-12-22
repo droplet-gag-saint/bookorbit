@@ -10,6 +10,7 @@ import {
   books,
   libraries,
   textSearchFiles,
+  textSearchOcrPages,
   textSearchPassages,
   type NewTextSearchFileRow,
   type NewTextSearchPassageRow,
@@ -38,11 +39,20 @@ export interface TextSearchFile {
   enabled: boolean;
 }
 
+/** A scanned PDF whose pages are still to be recognised. */
+export interface ScannedFile {
+  id: number;
+  absolutePath: string;
+  sizeBytes: number;
+  pages: number;
+}
+
 export interface LibraryIndexCounts {
   libraryId: number;
   files: number;
   indexed: number;
   failed: number;
+  scanned: number;
   passages: number;
   lastIndexedAt: Date | null;
 }
@@ -176,7 +186,49 @@ export class TextSearchIndexRepository {
       await tx.execute(STATS_LOCK);
       await this.subtractCounts(tx, fileId);
       await tx.delete(textSearchFiles).where(eq(textSearchFiles.fileId, fileId));
+      await tx.delete(textSearchOcrPages).where(eq(textSearchOcrPages.fileId, fileId));
     });
+  }
+
+  /** The shortest scanned book first, so results come early. */
+  async nextScannedFile(): Promise<ScannedFile | null> {
+    const [row] = await this.db
+      .select({ id: bookFiles.id, absolutePath: bookFiles.absolutePath, sizeBytes: bookFiles.sizeBytes, pages: textSearchFiles.pages })
+      .from(textSearchFiles)
+      .innerJoin(bookFiles, eq(bookFiles.id, textSearchFiles.fileId))
+      .innerJoin(books, and(eq(books.id, bookFiles.bookId), eq(books.status, 'present')))
+      .innerJoin(libraries, and(eq(libraries.id, books.libraryId), eq(libraries.fullTextSearch, true)))
+      .where(and(eq(textSearchFiles.outcome, 'scanned'), gt(textSearchFiles.pages, 0)))
+      .orderBy(asc(textSearchFiles.pages), asc(bookFiles.id))
+      .limit(1);
+    return row ? { ...row, sizeBytes: row.sizeBytes ?? 0, pages: row.pages ?? 0 } : null;
+  }
+
+  async missingOcrPages(file: ScannedFile): Promise<number[]> {
+    const rows = await this.db
+      .select({ page: textSearchOcrPages.page })
+      .from(textSearchOcrPages)
+      .where(and(eq(textSearchOcrPages.fileId, file.id), eq(textSearchOcrPages.sizeBytes, file.sizeBytes)));
+    const read = new Set(rows.map((row) => row.page));
+    return Array.from({ length: file.pages }, (_, i) => i + 1).filter((page) => !read.has(page));
+  }
+
+  async saveOcrPage(file: ScannedFile, page: number, text: string): Promise<void> {
+    const row = { fileId: file.id, page, sizeBytes: file.sizeBytes, text };
+    await this.db
+      .insert(textSearchOcrPages)
+      .values(row)
+      .onConflictDoUpdate({ target: [textSearchOcrPages.fileId, textSearchOcrPages.page], set: row });
+  }
+
+  /** The recognised text of this very file's pages, in order. */
+  async ocrPages(file: Pick<TextSearchFile, 'id' | 'sizeBytes'>): Promise<string[]> {
+    const rows = await this.db
+      .select({ text: textSearchOcrPages.text })
+      .from(textSearchOcrPages)
+      .where(and(eq(textSearchOcrPages.fileId, file.id), eq(textSearchOcrPages.sizeBytes, file.sizeBytes ?? 0)))
+      .orderBy(asc(textSearchOcrPages.page));
+    return rows.map((row) => row.text);
   }
 
   /**
@@ -188,8 +240,9 @@ export class TextSearchIndexRepository {
       .select({
         libraryId: books.libraryId,
         files: sql<number>`count(*)::int`,
-        indexed: sql<number>`count(*) filter (where ${textSearchFiles.outcome} in ('indexed', 'too-large'))::int`,
+        indexed: sql<number>`count(*) filter (where ${textSearchFiles.outcome} in ('indexed', 'too-large', 'scanned'))::int`,
         failed: sql<number>`count(*) filter (where ${textSearchFiles.outcome} = 'unreadable')::int`,
+        scanned: sql<number>`count(*) filter (where ${textSearchFiles.outcome} = 'scanned')::int`,
         passages: sql<number>`coalesce(sum(${textSearchFiles.passages}), 0)::int`,
         lastIndexedAt: sql<Date | null>`max(${textSearchFiles.indexedAt})`.mapWith((value: string | Date) => new Date(value)),
       })

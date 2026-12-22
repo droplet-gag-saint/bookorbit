@@ -68,7 +68,7 @@ COPY server/requirements/kobo-cloudscraper.txt /tmp/kobo-cloudscraper-requiremen
 # font-liberation: poppler maps PDF fonts that are not embedded (Helvetica, Times, Courier) to
 # system fonts. With none installed, pdftoppm drops that text, exits 0, and the cover is blank.
 RUN apk upgrade --no-cache && \
-    apk add --no-cache 'libexpat>=2.9.0-r0' poppler-utils font-liberation djvulibre util-linux su-exec ffmpeg python3 py3-pip tini tzdata && \
+    apk add --no-cache 'libexpat>=2.9.0-r0' poppler-utils font-liberation djvulibre tesseract-ocr tesseract-ocr-data-eng util-linux su-exec ffmpeg python3 py3-pip tini tzdata && \
     python3 -m venv /opt/bookorbit-python && \
     /opt/bookorbit-python/bin/python -m pip install --no-cache-dir -r /tmp/kobo-cloudscraper-requirements.txt && \
     /opt/bookorbit-python/bin/python -m pip uninstall -y pip && \

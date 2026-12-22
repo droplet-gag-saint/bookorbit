@@ -30,6 +30,7 @@ function setup(libraries: Record<number, number> = {}, formats: Record<number, s
     findFile: vi.fn((id: number) => Promise.resolve({ ...file(id, libraries[id] ?? 1), format: formats[id] ?? 'epub' })),
     replaceFile: vi.fn(() => Promise.resolve()),
     removeFile: vi.fn(() => Promise.resolve()),
+    ocrPages: vi.fn(() => Promise.resolve([] as string[])),
     unwantedFileIds: vi.fn(() => Promise.resolve([] as number[])),
     staleFiles: vi.fn(() => Promise.resolve([] as { id: number; libraryId: number }[])),
   };
@@ -244,5 +245,29 @@ describe('TextSearchIndexerService failures', () => {
     await indexer.idle();
     expect(repository.replaceFile).toHaveBeenCalledTimes(1);
     expect(indexer.retryingByLibrary()).toEqual(new Map([[1, 1]]));
+  });
+});
+
+describe('TextSearchIndexerService with a scanned PDF', () => {
+  const scan = () => {
+    const made = setup({}, { 1: 'pdf' });
+    made.indexer.readers = { ...made.indexer.readers, pdf: () => Promise.resolve({ passages: [], words: 0, full: false, pages: 2, scanned: true }) };
+    return made;
+  };
+
+  it('waits as scanned until every page is recognised', async () => {
+    const { indexer, repository } = scan();
+    repository.ocrPages.mockResolvedValue(['Tarte aux pommes']);
+    expect(await indexer.indexFile(1)).toBe('scanned');
+    expect(repository.replaceFile).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'scanned', pages: 2, passages: 0 }), []);
+  });
+
+  it('indexes the recognised pages, each at its own page', async () => {
+    const { indexer, repository } = scan();
+    repository.ocrPages.mockResolvedValue(['', 'Tarte aux pommes']);
+    expect(await indexer.indexFile(1)).toBe('indexed');
+    expect(repository.replaceFile).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'indexed', passages: 1 }), [
+      expect.objectContaining({ section: 1, body: 'Tarte aux pommes' }),
+    ]);
   });
 });

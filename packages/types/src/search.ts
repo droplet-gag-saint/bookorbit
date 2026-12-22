@@ -65,6 +65,8 @@ export type TextSearchLibraryStatus = {
   files: number;
   indexed: number;
   failed: number;
+  /** Read, but PDFs of pictures with no text to search until it is recognised. Counted in `indexed` too. */
+  scanned: number;
   passages: number;
   /** Files of this library waiting in the indexer's queue, counting the one being read. */
   queued: number;

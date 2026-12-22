@@ -12,7 +12,7 @@ import { BookTextTimeout } from '../story-guides/text/text-worker';
 import { TEXT_SEARCH_INDEX_VERSION } from './indexing/book-passages';
 import { readEpubPassagesInWorker } from './indexing/epub-passages';
 import { readFoliatePassagesInWorker, type ReadPassages } from './indexing/foliate-passages';
-import { readPdfPassages } from './indexing/pdf-passages';
+import { pdfPassages, readPdfPassages } from './indexing/pdf-passages';
 import { ReaderUnavailableError } from './indexing/read-errors';
 import { FOLIATE_TEXT_FORMATS } from './text-search.constants';
 import { TextSearchIndexRepository, type QueuedFile, type TextSearchFile } from './text-search-index.repository';
@@ -29,7 +29,7 @@ const LONGEST_RETRY_MS = 24 * 60 * 60_000;
 /** A slow disk can time a book out, but a book that times out this often is recorded as unreadable. */
 const MAX_TIMEOUTS = 3;
 
-type Outcome = 'indexed' | 'unreadable' | 'too-large';
+type Outcome = 'indexed' | 'unreadable' | 'too-large' | 'scanned';
 
 /** A pass through the queue: from the first file queued while idle until the queue is empty again. */
 interface IndexRun {
@@ -229,6 +229,7 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
     try {
       read = await this.readPassages(file);
       if (read.full) outcome = 'too-large';
+      else if (read.scanned) outcome = 'scanned';
     } catch (error) {
       // A file past the reading limits is refused before any of it is read.
       outcome = error instanceof BookTextError && error.reason === 'too-large' ? 'too-large' : 'unreadable';
@@ -240,7 +241,7 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
     }
     const passages: NewTextSearchPassageRow[] = read.passages.map((passage) => ({ fileId, bookId: file.bookId, ...passage }));
     try {
-      await this.repository.replaceFile(this.fileRow(file, outcome, passages.length, read.words), passages);
+      await this.repository.replaceFile(this.fileRow(file, outcome, passages.length, read), passages);
     } catch (error) {
       const refused = refusedData(error);
       this.logger.error(
@@ -248,7 +249,7 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
       );
       if (!refused) return this.retryLater(file);
       outcome = 'unreadable';
-      await this.repository.replaceFile(this.fileRow(file, outcome, 0, 0), []);
+      await this.repository.replaceFile(this.fileRow(file, outcome, 0), []);
     }
     this.retries.delete(fileId);
     this.logger.debug(
@@ -259,7 +260,11 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
 
   /** One file's passages, read the way its format needs. */
   private async readPassages(file: TextSearchFile): Promise<ReadPassages> {
-    if (file.format === 'pdf') return await this.readers.pdf(file.absolutePath);
+    if (file.format === 'pdf') {
+      const read = await this.readers.pdf(file.absolutePath);
+      const recognised = read.scanned ? await this.repository.ocrPages(file) : [];
+      return recognised.length > 0 && recognised.length === read.pages ? { ...pdfPassages(recognised, false), pages: read.pages } : read;
+    }
     if (file.format && FOLIATE_TEXT_FORMATS.has(file.format)) return await this.readers.foliate(file.absolutePath);
     return await this.readers.epub(file.absolutePath);
   }
@@ -278,7 +283,7 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
     return 'unreadable';
   }
 
-  private fileRow(file: TextSearchFile, outcome: Outcome, passages: number, words: number) {
+  private fileRow(file: TextSearchFile, outcome: Outcome, passages: number, read?: ReadPassages) {
     return {
       fileId: file.id,
       bookId: file.bookId,
@@ -286,8 +291,9 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
       mtime: file.mtime,
       indexVersion: TEXT_SEARCH_INDEX_VERSION,
       outcome,
+      pages: read?.pages ?? null,
       passages,
-      words: outcome === 'unreadable' ? 0 : words,
+      words: outcome === 'unreadable' ? 0 : (read?.words ?? 0),
     };
   }
 

@@ -34,7 +34,11 @@ const indexView = computed(() => {
     indexed: formatNumber(library.indexed),
     files: formatNumber(library.files),
   })
-  const summary = library.failed > 0 ? `${progress}. ${t('library.creator.search.unreadable', { count: library.failed })}` : progress
+  const notes = [
+    library.failed > 0 ? t('library.creator.search.unreadable', { count: library.failed }) : null,
+    library.scanned > 0 ? t('library.creator.search.scanned', { count: library.scanned }) : null,
+  ]
+  const summary = [progress, ...notes].filter(Boolean).join('. ')
   if (read < library.files) {
     const current = overall.run?.current?.libraryId === library.libraryId ? overall.run.current.title : null
     return {

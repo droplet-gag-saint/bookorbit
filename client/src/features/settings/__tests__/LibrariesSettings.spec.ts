@@ -442,7 +442,9 @@ describe('LibrariesSettings ledger', () => {
       librariesRef.value = [makeLibrary({ id: 7, fullTextSearch: true }), makeLibrary({ id: 8, name: 'Comics', fullTextSearch: false })]
       overviewRef.value = [makeEntry({ libraryId: 7 }), makeEntry({ libraryId: 8 })]
       textStatusRef.value = {
-        libraries: [{ libraryId: 7, files: 1, indexed: 1, failed: 0, passages: 10, queued: 0, bytes: 365 * 1024 * 1024, lastIndexedAt: null }],
+        libraries: [
+          { libraryId: 7, files: 1, indexed: 1, failed: 0, scanned: 0, passages: 10, queued: 0, bytes: 365 * 1024 * 1024, lastIndexedAt: null },
+        ],
         pending: 0,
         bytes: 400 * 1024 * 1024,
         run: null,

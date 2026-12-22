@@ -1345,6 +1345,13 @@
       "when": 1797979203777,
       "tag": "0191_search_text_in_any_language",
       "breakpoints": true
+    },
+    {
+      "idx": 192,
+      "version": "7",
+      "when": 1797979218471,
+      "tag": "0192_add_text_search_ocr",
+      "breakpoints": true
     }
   ]
 }

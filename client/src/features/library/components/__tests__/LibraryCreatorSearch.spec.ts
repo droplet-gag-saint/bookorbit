@@ -11,7 +11,7 @@ vi.mock('@/features/jobs/lib/jobs-socket', () => ({ listenToJobs: () => () => un
 function statusOf(library: Partial<TextSearchLibraryStatus> | null, run: TextSearchStatus['run'] = null): TextSearchStatus {
   return {
     libraries: library
-      ? [{ libraryId: 7, files: 1200, indexed: 1200, failed: 0, passages: 600000, queued: 0, bytes: 0, lastIndexedAt: null, ...library }]
+      ? [{ libraryId: 7, files: 1200, indexed: 1200, failed: 0, scanned: 0, passages: 600000, queued: 0, bytes: 0, lastIndexedAt: null, ...library }]
       : [],
     pending: library?.queued ?? 0,
     bytes: 0,
@@ -73,6 +73,13 @@ describe('LibraryCreatorSearch', () => {
       expect(wrapper.find('[role="progressbar"]').exists()).toBe(false)
       expect(wrapper.text()).toContain('1,200 of 1,200 books indexed')
       expect(wrapper.text()).toContain('About 127 MB on disk, last updated 5 minutes ago')
+      wrapper.unmount()
+    })
+
+    it('says how many scanned PDFs have no text yet', async () => {
+      vi.useFakeTimers()
+      const wrapper = await mountSaved(true, statusOf({ scanned: 28 }))
+      expect(wrapper.text()).toContain('1,200 of 1,200 books indexed. 28 scanned PDFs have no text yet')
       wrapper.unmount()
     })
 

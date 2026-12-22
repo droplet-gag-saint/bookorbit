@@ -91,6 +91,15 @@ export function pageBlocks(page: string): { text: string; blocks: TextSpan[] } {
   return { text, blocks };
 }
 
+/** A page with fewer characters than this holds no more than a page number or a stamp. */
+const MIN_PAGE_CHARS = 50;
+/** Below this share of pages with text, a PDF is a scan, if maybe one with a typed cover. */
+const MIN_TEXT_PAGES_SHARE = 0.1;
+
+export function isScannedPdf(pages: readonly string[]): boolean {
+  return pages.filter((page) => page.trim().length >= MIN_PAGE_CHARS).length < pages.length * MIN_TEXT_PAGES_SHARE;
+}
+
 function codePoints(text: string, end: number): number {
   return [...text.slice(0, end)].length;
 }
@@ -126,5 +135,5 @@ export function pdfPassages(pages: readonly string[], full: boolean): ReadPassag
 
 export async function readPdfPassages(absolutePath: string): Promise<ReadPassages> {
   const { pages, full } = await readPdfPages(absolutePath);
-  return pdfPassages(pages, full);
+  return { ...pdfPassages(pages, full), pages: pages.length, scanned: !full && isScannedPdf(pages) };
 }

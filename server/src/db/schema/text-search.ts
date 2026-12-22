@@ -19,15 +19,17 @@ export const textSearchFiles = pgTable(
     mtime: timestamp('mtime', { withTimezone: true }),
     /** The passage rules the file was read under; a newer version reads every file again. */
     indexVersion: smallint('index_version').notNull(),
-    /** `indexed`, `unreadable` or `too-large`. */
+    /** `indexed`, `unreadable`, `too-large`, or `scanned`: a PDF of pictures, which has no text until it is recognised. */
     outcome: varchar('outcome', { length: 16 }).notNull(),
+    /** Pages of a PDF, so text recognition knows when it has read them all. */
+    pages: integer('pages'),
     passages: integer('passages').notNull().default(0),
     words: integer('words').notNull().default(0),
     indexedAt: timestamp('indexed_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
     index('text_search_files_book_idx').on(t.bookId),
-    check('text_search_files_outcome_chk', sql`${t.outcome} in ('indexed', 'unreadable', 'too-large')`),
+    check('text_search_files_outcome_chk', sql`${t.outcome} in ('indexed', 'unreadable', 'too-large', 'scanned')`),
   ],
 );
 
@@ -69,6 +71,20 @@ export const textSearchWords = pgTable(
     ndoc: integer('ndoc').notNull(),
   },
   (t) => [index('text_search_words_trgm_idx').using('gin', t.word.op('gin_trgm_ops'))],
+);
+
+/** Text recognised on the pages of scanned PDFs, kept so a restart or a new index version never reads them twice. */
+export const textSearchOcrPages = pgTable(
+  'text_search_ocr_pages',
+  {
+    fileId: integer('file_id').notNull(),
+    /** Counted from 1. */
+    page: integer('page').notNull(),
+    /** The file's size when the page was read: text of a replaced file is not used. */
+    sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+    text: text('text').notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.fileId, t.page] })],
 );
 
 export type TextSearchFileRow = typeof textSearchFiles.$inferSelect;

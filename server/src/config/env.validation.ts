@@ -74,6 +74,12 @@ const envSchema = z.object({
   FILE_WRITE_DEBOUNCE_MS: z.coerce.number().int().positive().optional(),
   FILE_WRITE_MAX_CONCURRENT_WRITES: z.coerce.number().int().positive().optional(),
   BULK_RUNS_MAX_CONCURRENT: z.coerce.number().int().positive().max(20).optional(),
+  TEXT_SEARCH_OCR_LANGUAGES: z
+    .string()
+    .trim()
+    .regex(/^([A-Za-z_]+(\+[A-Za-z_]+)*)?$/, 'must be Tesseract language codes joined by +, such as eng+fra')
+    .optional(),
+  TEXT_SEARCH_OCR_LOAD_PERCENT: z.coerce.number().int().min(1).max(100).optional(),
   DJVU_MAX_CONCURRENT: z.coerce.number().int().positive().max(8).optional(),
   DJVU_TIMEOUT_MS: z.coerce.number().int().positive().max(120_000).optional(),
   DJVU_MAX_SOURCE_BYTES: z.coerce
