@@ -25,13 +25,13 @@ describe('pickCorrections', () => {
     { word: 'remnick', ndoc: 59 },
   ];
 
-  it('keeps only the nearest spelling, not commoner words further away', () => {
-    expect(pickCorrections('ltunick', ltunick)).toEqual(['lutnick']);
+  it('keeps only the nearest spelling, not commoner words further away', async () => {
+    expect(await pickCorrections('ltunick', ltunick)).toEqual(['lutnick']);
   });
 
-  it('offers up to three ties at the nearest distance, commonest first', () => {
+  it('offers up to three ties at the nearest distance, commonest first', async () => {
     expect(
-      pickCorrections('tunik', [
+      await pickCorrections('tunik', [
         { word: 'tunic', ndoc: 1259 },
         { word: 'tunis', ndoc: 9 },
         { word: 'tune', ndoc: 400 },
@@ -39,13 +39,33 @@ describe('pickCorrections', () => {
     ).toEqual(['tunic', 'tunis']);
   });
 
-  it('offers nothing when every candidate is too far', () => {
-    expect(pickCorrections('zzzzzz', ltunick)).toEqual([]);
+  it('offers nothing when every candidate is too far', async () => {
+    expect(await pickCorrections('zzzzzz', ltunick)).toEqual([]);
   });
 
-  it('allows one edit for short words and two for longer ones', () => {
-    expect(pickCorrections('frgs', [{ word: 'frogs', ndoc: 5 }])).toEqual(['frogs']);
-    expect(pickCorrections('fogz', [{ word: 'frogs', ndoc: 5 }])).toEqual([]);
+  it('allows one edit for short words and two for longer ones', async () => {
+    expect(await pickCorrections('frgs', [{ word: 'frogs', ndoc: 5 }])).toEqual(['frogs']);
+    expect(await pickCorrections('fogz', [{ word: 'frogs', ndoc: 5 }])).toEqual([]);
+  });
+});
+
+describe('pickCorrections for a user who cannot see every book', () => {
+  const candidates = [
+    { word: 'lutnick', ndoc: 72 },
+    { word: 'tunic', ndoc: 1259 },
+    { word: 'tunis', ndoc: 9 },
+  ];
+
+  it('passes over a word that is only in books the user cannot see, as if it were in none', async () => {
+    const mayShow = vi.fn((word: string) => Promise.resolve(word !== 'lutnick'));
+    expect(await pickCorrections('ltunick', candidates, mayShow)).toEqual(['tunic']);
+    expect(await pickCorrections('ltunick', candidates, () => Promise.resolve(false))).toEqual([]);
+  });
+
+  it('looks up no more words than it needs', async () => {
+    const mayShow = vi.fn(() => Promise.resolve(true));
+    expect(await pickCorrections('ltunick', candidates, mayShow)).toEqual(['lutnick']);
+    expect(mayShow).toHaveBeenCalledTimes(1);
   });
 });
 

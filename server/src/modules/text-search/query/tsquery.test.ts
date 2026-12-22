@@ -30,5 +30,6 @@ describe('idf', () => {
   it('weighs rare words above common ones', () => {
     expect(idf(57_000, 3)).toBeGreaterThan(idf(57_000, 3_000));
     expect(idf(57_000, 57_000)).toBeGreaterThan(0);
+    expect(idf(10, 5_000)).toBeGreaterThan(0);
   });
 });

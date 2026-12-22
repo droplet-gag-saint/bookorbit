@@ -20,6 +20,11 @@ const PHRASE_BONUS_MAX_PASSAGES = 3000;
 /** The looser stages only use words in at most this share of passages: every match costs a row visit. */
 const SELECTIVE_SHARE = 0.01;
 const LOOSE_BUDGET_FACTOR = 6;
+/**
+ * A stage that finds this many results is the last one. It is the same for every page and page size, so
+ * that all of them run the same stages and report the same total.
+ */
+const ENOUGH_RESULTS = 20;
 
 /** A plain word or a quoted phrase, as the index sees it. */
 interface Unit {
@@ -42,6 +47,21 @@ export interface TextSearchRequest {
   offset?: number;
 }
 
+/** Whether content filters hide some books of the libraries this user can open. */
+function hasContentFilters(user: RequestUser): boolean {
+  if (user.isSuperuser) return false;
+  const { includeTagIds, excludeTagIds, includeGenreIds, excludeGenreIds } = user.contentFilters;
+  return [includeTagIds, excludeTagIds, includeGenreIds, excludeGenreIds].some((ids) => ids.length > 0);
+}
+
+/** What the shared vocabulary may tell this user. */
+interface VisibleWords {
+  /** Some passage the user can see matches. */
+  some(tsquery: TsQueryText): Promise<boolean>;
+  /** Some passage the user can see has the word spelled exactly so. */
+  spelled(word: string, tsquery: TsQueryText): Promise<boolean>;
+}
+
 interface StagePlan {
   branches: SearchBranch[];
   combine: 'sum' | 'max';
@@ -51,10 +71,12 @@ interface StagePlan {
 
 /**
  * Full-text search over the passages of every book the user can see. A query runs in stages, each
- * only while the page is not yet full, and a looser stage's hits always rank below a stricter one's:
+ * only while the ones before found too little, and a looser stage's hits always rank below a stricter
+ * one's. Listing one book's passages stops at the first stage that finds any, which is the stage that
+ * found the book:
  *
  * 1. strict: every word and phrase, as `websearch_to_tsquery` would.
- * 2. corrected: words in no book are replaced by their nearest spellings in the books.
+ * 2. corrected: words in no book the user can see are replaced by their nearest spellings in those books.
  * 3. relaxed: all words but one, then all but two, weighted by how rare the words that matched are.
  * 4. any: passages with any of the rarer words.
  */
@@ -102,6 +124,7 @@ export class TextSearchService {
       const must = phrases.map((unit) => unit.tsquery);
       const nots = excluded.map((unit) => notTsQuery(unit.tsquery));
       const need = offset + limit;
+      const enough = group === 'passage' && request.bookId ? 1 : ENOUGH_RESULTS;
       const merged: StageRow[] = [];
       const seen = new Set<string>();
       let found = 0;
@@ -126,10 +149,17 @@ export class TextSearchService {
           seen.add(key);
           merged.push(row);
         }
-        return merged.length >= need;
+        return found >= enough;
       };
 
-      await this.runStages(tx, run, parsed.terms, terms, phrases, must, nots, passages);
+      // The word counts cover every library, so what they say is only shared with someone who sees them all.
+      const restricted = !enabled.every((id) => accessibleSet.has(id)) || hasContentFilters(user);
+      const isVisible: VisibleWords = {
+        // Any hit at all means every word is in a book the user can see.
+        some: async (tsquery) => !restricted || found > 0 || (await this.repository.anyVisible(tx, tsquery, visible)),
+        spelled: async (word, tsquery) => !restricted || (await this.repository.spelledInVisible(tx, word, tsquery, visible)),
+      };
+      await this.runStages(tx, run, parsed.terms, terms, phrases, must, nots, passages, isVisible);
       const fixed = Object.fromEntries(terms.filter((unit) => unit.corrections.length > 0).map((unit) => [unit.raw, unit.corrections]));
       return { rows: merged.slice(offset, offset + limit), total: found, corrections: fixed };
     });
@@ -170,6 +200,7 @@ export class TextSearchService {
     ]);
     const visible = visibleIds === null ? null : new Set(visibleIds);
     const queued = this.indexer.queuedByLibrary();
+    const retrying = this.indexer.retryingByLibrary();
     const passages = counts.reduce((total, library) => total + library.passages, 0);
     const run = this.indexer.currentRun();
     // The book being read stays unnamed for a manager who cannot reach its library.
@@ -179,6 +210,7 @@ export class TextSearchService {
         .filter((library) => !visible || visible.has(library.libraryId))
         .map(({ lastIndexedAt, ...library }) => ({
           ...library,
+          failed: Math.min(library.failed + (retrying.get(library.libraryId) ?? 0), library.files - library.indexed),
           queued: queued.get(library.libraryId) ?? 0,
           bytes: passages > 0 ? Math.round((sizes.passages * library.passages) / passages) : 0,
           lastIndexedAt: lastIndexedAt?.toISOString() ?? null,
@@ -198,6 +230,7 @@ export class TextSearchService {
     must: TsQueryText[],
     nots: TsQueryText[],
     passages: number,
+    isVisible: VisibleWords,
   ): Promise<boolean> {
     const weightOf = (units: Unit[]): number => units.reduce((total, unit) => total + unit.idf, 0);
 
@@ -219,9 +252,11 @@ export class TextSearchService {
     const strict = await allWords(typed);
     if (await run({ branches: strict, combine: 'sum', rankQuery: strict[0].tsquery, rerank: RERANK_STRICT })) return true;
 
-    if (await this.correct(tx, terms, passages)) {
+    if (await this.correct(tx, terms, passages, isVisible)) {
       const live = terms.filter((unit) => unit.tsquery);
       terms.splice(0, terms.length, ...live);
+      // Every word turned out to be a misspelled stop word: what is left excludes words but looks for none.
+      if (terms.length === 0 && phrases.length === 0) return false;
       const best = new Map(terms.filter((unit) => unit.corrections.length > 0).map((unit) => [unit.raw, unit.corrections[0]]));
       const fixed = await allWords(typed.map((word) => best.get(word) ?? word));
       if (fixed[0].tsquery && (await run({ branches: fixed, combine: 'sum', rankQuery: fixed[0].tsquery, rerank: RERANK_STRICT }))) return true;
@@ -257,12 +292,20 @@ export class TextSearchService {
     return false;
   }
 
-  /** Gives each word that is in no book its nearest spellings. True when any word was changed. */
-  private async correct(tx: SearchTx, terms: Unit[], passages: number): Promise<boolean> {
-    const unknown = terms.filter((unit) => unit.df === 0);
-    for (const unit of unknown) {
+  /** Gives each word that is in no book the user can see its nearest spellings. True when any word was changed. */
+  private async correct(tx: SearchTx, terms: Unit[], passages: number, isVisible: VisibleWords): Promise<boolean> {
+    const unknown: Unit[] = [];
+    for (const unit of terms) {
       const word = unit.raw.toLowerCase();
-      if (isCorrectable(word)) unit.corrections = pickCorrections(word, await this.repository.vocabCandidates(tx, word));
+      if (!isCorrectable(word) || (unit.df > 0 && (await isVisible.some(unit.tsquery)))) continue;
+      const candidates = await this.repository.vocabCandidates(tx, word);
+      const tsqueries = await this.repository.toTsQueries(
+        tx,
+        candidates.map((candidate) => candidate.word),
+      );
+      const tsqueryOf = new Map(candidates.map((candidate, i) => [candidate.word, tsqueries[i] ?? '']));
+      unit.corrections = await pickCorrections(word, candidates, (candidate) => isVisible.spelled(candidate, tsqueryOf.get(candidate) ?? ''));
+      unknown.push(unit);
     }
     const changed = unknown.filter((unit) => unit.corrections.length > 0);
     if (changed.length === 0) return false;

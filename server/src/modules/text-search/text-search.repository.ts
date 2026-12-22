@@ -17,7 +17,11 @@ const HIGHLIGHT_STOP = '\u0003';
 const HEADLINE_OPTIONS = `StartSel=${HIGHLIGHT_START}, StopSel=${HIGHLIGHT_STOP}, MaxWords=35, MinWords=15, ShortWord=3, MaxFragments=2, FragmentDelimiter=" … "`;
 /** A search that takes longer than this is cut off rather than holding a connection. */
 const STATEMENT_TIMEOUT_MS = 10_000;
+/** Passages ranked for one book when results are grouped by book. */
+const CANDIDATES_PER_BOOK = 3;
 const TRIGRAM_THRESHOLD = 0.25;
+/** Passages with some form of a word that are looked through for the word exactly as spelled. */
+const SPELLING_CHECK_PASSAGES = 200;
 
 /** One way a passage can match, worth `weight` towards its coverage when it does. */
 export interface SearchBranch {
@@ -31,7 +35,7 @@ export interface StageQuery {
   combine: 'sum' | 'max';
   rankQuery: TsQueryText;
   highlightQuery: TsQueryText;
-  /** How many of the best candidates are parsed again and ranked by word nearness. */
+  /** How many of the best candidates are parsed again and ranked by word nearness; more when the page needs more. */
   rerank: number;
   group: 'book' | 'passage';
   limit: number;
@@ -127,6 +131,34 @@ export class TextSearchRepository {
     return result.rows.map((row) => ({ word: row.word, ndoc: Number(row.ndoc) }));
   }
 
+  /** Whether a passage the user can see matches. */
+  async anyVisible(tx: SearchTx, tsquery: TsQueryText, visible: SQL | undefined): Promise<boolean> {
+    const result = await tx.execute<{ found: boolean }>(sql`select exists (${this.visiblePassages(tsquery, visible)}) as found`);
+    return result.rows[0]?.found === true;
+  }
+
+  /**
+   * Whether a passage the user can see holds `word` spelled exactly so. `tsquery` is the word's own, which
+   * also finds its other forms; a stop word has none, and is in every book.
+   */
+  async spelledInVisible(tx: SearchTx, word: string, tsquery: TsQueryText, visible: SQL | undefined): Promise<boolean> {
+    if (!tsquery) return true;
+    const result = await tx.execute<{ found: boolean }>(sql`
+      with some_form as materialized (${this.visiblePassages(tsquery, visible)} limit ${SPELLING_CHECK_PASSAGES})
+      select exists (
+        select 1 from some_form join text_search_passages p using (file_id, seq)
+        where to_tsvector('simple'::regconfig, p.body) @@ phraseto_tsquery('simple'::regconfig, ${word}::text)) as found`);
+    return result.rows[0]?.found === true;
+  }
+
+  private visiblePassages(tsquery: TsQueryText, visible: SQL | undefined): SQL {
+    return sql`
+      select p.file_id, p.seq from text_search_passages p
+      join books on books.id = p.book_id
+      join libraries l on l.id = books.library_id and l.full_text_search
+      where ${TSVECTOR} @@ ${tsquery}::tsquery${visible ? sql` and ${visible}` : sql``}`;
+  }
+
   /**
    * One stage of a search. Candidates and their coverage come from the GIN index alone; only the best
    * `rerank` of them, at most three a book when grouping by book, are parsed again for `ts_rank_cd`.
@@ -143,7 +175,10 @@ export class TextSearchRepository {
     const libraryFilter = stage.libraryIds.length > 0 ? sql` and books.library_id in (${intList(stage.libraryIds)})` : sql``;
     const visible = stage.visible ? sql` and ${stage.visible}` : sql``;
     const combine = stage.combine === 'max' ? sql.raw('max') : sql.raw('sum');
-    const perBook = stage.group === 'book' ? 3 : stage.rerank;
+    // Enough candidates for every row the page needs, or later pages of a long result list come up empty.
+    const wanted = stage.offset + stage.limit;
+    const candidates = Math.max(stage.rerank, stage.group === 'book' ? wanted * CANDIDATES_PER_BOOK : wanted);
+    const perBook = stage.group === 'book' ? CANDIDATES_PER_BOOK : candidates;
     const ranked =
       stage.group === 'passage'
         ? sql`select file_id, seq, book_id, 1 as match_count, score from scored`
@@ -180,7 +215,7 @@ export class TextSearchRepository {
       cand as (
         select * from dens where rn <= ${perBook}
         order by coverage + 0.1 * ln(1 + book_n) desc, file_id, seq
-        limit ${stage.rerank}),
+        limit ${candidates}),
       scored as (
         select c.file_id, c.seq, c.book_id, c.book_n, c.coverage + ts_rank_cd(${TSVECTOR}, ${stage.rankQuery}::tsquery) as score
         from cand c join text_search_passages p using (file_id, seq)),

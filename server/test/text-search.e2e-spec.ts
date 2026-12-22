@@ -2,11 +2,12 @@ import { randomUUID } from 'crypto';
 import { copyFile, stat } from 'fs/promises';
 import { join } from 'path';
 
-import { eq } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 
 import type { TextSearchResponse, TextSearchStatus } from '@bookorbit/types';
 
 import * as schema from '../src/db/schema';
+import { TextSearchIndexRepository } from '../src/modules/text-search/text-search-index.repository';
 import { TextSearchIndexerService } from '../src/modules/text-search/text-search-indexer.service';
 
 import { createEpubFixture } from './e2e/reader-state-isolation/reader-state-isolation-fixture-builder';
@@ -34,8 +35,9 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
   let reader!: TestUserSession;
   let outsider!: TestUserSession;
 
-  const search = async (token: string, q: string): Promise<TextSearchResponse> => {
-    const response = await ctx.app.inject({ method: 'GET', url: `/api/v1/search/text?q=${encodeURIComponent(q)}`, headers: authHeader(token) });
+  const search = async (token: string, q: string, params: Record<string, string | number> = {}): Promise<TextSearchResponse> => {
+    const query = new URLSearchParams({ q, ...Object.fromEntries(Object.entries(params).map(([key, value]) => [key, String(value)])) });
+    const response = await ctx.app.inject({ method: 'GET', url: `/api/v1/search/text?${query}`, headers: authHeader(token) });
     expect(response.statusCode).toBe(200);
     return response.json<TextSearchResponse>();
   };
@@ -44,6 +46,58 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
     const indexer = ctx.app.get(TextSearchIndexerService);
     await indexer.reconcile();
     await indexer.idle();
+  };
+
+  /** Books with their passages put straight into the index, for the searches that need many of them. */
+  const indexBooks = async (
+    target: { libraryId: number; libraryFolderId: number },
+    prefix: string,
+    count: number,
+    bodies: string[],
+  ): Promise<number[]> => {
+    const added = await ctx.db
+      .insert(schema.books)
+      .values(
+        Array.from({ length: count }, (_, i) => ({
+          libraryId: target.libraryId,
+          libraryFolderId: target.libraryFolderId,
+          folderPath: `${prefix}/${i}`,
+        })),
+      )
+      .returning({ id: schema.books.id });
+    const files = await ctx.db
+      .insert(schema.bookFiles)
+      .values(
+        added.map(({ id }) => ({
+          bookId: id,
+          libraryFolderId: target.libraryFolderId,
+          absolutePath: `${prefix}/${id}.epub`,
+          ino: 0n,
+          format: 'epub',
+        })),
+      )
+      .returning({ id: schema.bookFiles.id, bookId: schema.bookFiles.bookId });
+    const repository = ctx.app.get(TextSearchIndexRepository);
+    for (const { id: fileId, bookId } of files) {
+      await repository.replaceFile(
+        { fileId, bookId, indexVersion: 1, outcome: 'indexed', passages: bodies.length, words: 1 },
+        bodies.map((body, seq) => ({ fileId, bookId, seq, section: 0, startCp: seq, endCp: seq + 1, words: 1, body })),
+      );
+    }
+    return added.map(({ id }) => id);
+  };
+
+  /** Words whose stored count differs from what the passages really hold. */
+  const wrongCounts = async (table: 'text_search_lexemes' | 'text_search_vocab'): Promise<unknown[]> => {
+    const [column, config, letters] =
+      table === 'text_search_vocab' ? ['word', 'simple', `where word ~ '^[[:alpha:]]{3,}$'`] : ['lexeme', 'english', ''];
+    const result = await ctx.db.execute(
+      sql.raw(`select coalesce(stored.${column}, held.word) as word, stored.ndoc as stored, held.ndoc as held from ${table} stored
+        full join (select word, ndoc from ts_stat('select to_tsvector(''${config}'', body) from text_search_passages') ${letters}) held
+          on held.word = stored.${column}
+        where stored.ndoc is distinct from held.ndoc`),
+    );
+    return result.rows;
   };
 
   beforeAll(async () => {
@@ -89,6 +143,93 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
     expect((await search(reader.accessToken, '"barrels of pickled herring"')).hits.map((hit) => hit.bookId)).toContain(book.bookId);
     expect((await search(reader.accessToken, '"herring of pickled barrels"')).hits.map((hit) => hit.bookId)).not.toContain(book.bookId);
     expect((await search(reader.accessToken, 'pickled herring -quartermaster')).hits.map((hit) => hit.bookId)).not.toContain(book.bookId);
+  });
+
+  it('reads a phrase in curly quotes as a phrase', async () => {
+    expect((await search(reader.accessToken, '“barrels of pickled herring”')).hits.map((hit) => hit.bookId)).toContain(book.bookId);
+    expect((await search(reader.accessToken, '“herring of pickled barrels”')).hits.map((hit) => hit.bookId)).not.toContain(book.bookId);
+  });
+
+  it('finds nothing for a misspelled stop word beside an exclusion, rather than every other passage', async () => {
+    // "thenn" is one edit from "then", which the fixture has and which is a stop word.
+    expect(await search(reader.accessToken, 'thenn -zeppelin')).toMatchObject({ total: 0, hits: [] });
+  });
+
+  it('suggests a spelling only from books the user can see', async () => {
+    const hidden = await createLibraryWithFolder(ctx, { name: `text-search-hidden-${randomUUID()}` });
+    await ctx.db.update(schema.libraries).set({ fullTextSearch: true }).where(eq(schema.libraries.id, hidden.libraryId));
+    await indexBooks(hidden, `/hidden/${randomUUID()}`, 1, [
+      'The informant was called Vantongeren, and Vantongeren talked. She misspelled quartermastre.',
+    ]);
+
+    expect((await search(ctx.adminToken, 'Vantongerin')).corrections).toEqual({ Vantongerin: ['vantongeren'] });
+    const restricted = await search(reader.accessToken, 'Vantongerin');
+    expect(restricted).toMatchObject({ corrections: {}, hits: [], total: 0 });
+    // Spelled right, the hidden word reads as one that is in no book.
+    expect(await search(reader.accessToken, 'Vantongeren')).toMatchObject({ corrections: {}, hits: [], total: 0 });
+    // A misspelling that only a hidden book has is corrected as if that book were not there.
+    expect((await search(reader.accessToken, 'quartermastre herring')).corrections).toEqual({ quartermastre: ['quartermaster'] });
+  });
+
+  it('fills every page of a long result list and reports one total on all of them', async () => {
+    const ids = await indexBooks(library, `/many/${randomUUID()}`, 230, Array(4).fill('A kumquat, and another kumquat.') as string[]);
+    const pages = await Promise.all([0, 100, 200].map((offset) => search(reader.accessToken, 'kumquat', { offset, limit: 20 })));
+    expect(pages.map((page) => [page.total, page.hits.length])).toEqual([
+      [230, 20],
+      [230, 20],
+      [230, 20],
+    ]);
+    expect(new Set(pages.flatMap((page) => page.hits.map((hit) => hit.bookId))).size).toBe(60);
+    await ctx.db.delete(schema.books).where(inArray(schema.books.id, ids));
+  });
+
+  it('reports the same total whatever page or page size is asked for', async () => {
+    const prefix = `/totals/${randomUUID()}`;
+    const strict = await indexBooks(library, `${prefix}/strict`, 25, ['A marmalade zeppelin over Trondheim.']);
+    const loose = await indexBooks(library, `${prefix}/loose`, 40, ['A marmalade zeppelin over the harbour.']);
+    const asked: Record<string, number>[] = [{ limit: 1 }, { limit: 20 }, { limit: 20, offset: 20 }, { limit: 50 }];
+    const answers = await Promise.all(asked.map((params) => search(reader.accessToken, 'marmalade zeppelin Trondheim', params)));
+    expect(answers.map((answer) => answer.total)).toEqual([25, 25, 25, 25]);
+    expect(answers.map((answer) => answer.hits.length)).toEqual([1, 20, 5, 25]);
+    await ctx.db.delete(schema.books).where(inArray(schema.books.id, [...strict, ...loose]));
+  });
+
+  it("lists as many of a book's passages as its result says match", async () => {
+    const [id] = await indexBooks(library, `/passages/${randomUUID()}`, 1, [
+      ...(Array(2).fill('An ocelot stole the samovar.') as string[]),
+      ...(Array(6).fill('An ocelot slept.') as string[]),
+    ]);
+    const hit = (await search(reader.accessToken, 'ocelot samovar')).hits.find((candidate) => candidate.bookId === id);
+    expect(hit?.matchCount).toBe(2);
+    const passages = await search(reader.accessToken, 'ocelot samovar', { group: 'passage', bookId: id!, limit: 50 });
+    expect(passages).toMatchObject({ total: 2 });
+    expect(passages.hits.every((passage) => passage.snippet.includes('<mark>samovar</mark>'))).toBe(true);
+    expect(passages.hits).toHaveLength(2);
+    await ctx.db.delete(schema.books).where(eq(schema.books.id, id!));
+  });
+
+  it('takes a deleted book out of the index at the next check, its word counts included', async () => {
+    const [id] = await indexBooks(library, `/deleted/${randomUUID()}`, 1, ['A quokka met another quokka on the quay.']);
+    expect((await search(reader.accessToken, 'quokka')).total).toBe(1);
+    await ctx.db.delete(schema.books).where(eq(schema.books.id, id!));
+    expect((await search(reader.accessToken, 'quokka')).total).toBe(0);
+    await reindex();
+    expect(await ctx.db.select().from(schema.textSearchPassages).where(eq(schema.textSearchPassages.bookId, id!))).toEqual([]);
+    expect(await wrongCounts('text_search_lexemes')).toEqual([]);
+    expect(await wrongCounts('text_search_vocab')).toEqual([]);
+  });
+
+  it('does not read a missing book, and leaves it out of the progress until it is back', async () => {
+    const [id] = await indexBooks(library, `/missing/${randomUUID()}`, 1, ['Never mind.']);
+    await ctx.db.delete(schema.textSearchFiles).where(eq(schema.textSearchFiles.bookId, id!));
+    await ctx.db.update(schema.books).set({ status: 'missing' }).where(eq(schema.books.id, id!));
+    const repository = ctx.app.get(TextSearchIndexRepository);
+    const files = async () => (await repository.libraryCounts()).find((counts) => counts.libraryId === library.libraryId)!.files;
+    const waiting = async () => (await repository.staleFiles(1, 0, 500)).length;
+    const [filesWhileMissing, waitingWhileMissing] = [await files(), await waiting()];
+    await ctx.db.update(schema.books).set({ status: 'present' }).where(eq(schema.books.id, id!));
+    expect([await files(), await waiting()]).toEqual([filesWhileMissing + 1, waitingWhileMissing + 1]);
+    await ctx.db.delete(schema.books).where(eq(schema.books.id, id!));
   });
 
   it('tells a user who is not a superuser that the library has full-text search on', async () => {

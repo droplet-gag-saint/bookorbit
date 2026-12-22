@@ -34,22 +34,33 @@ export interface VocabCandidate {
   ndoc: number;
 }
 
+/** The most suggestions made for one word. */
+const MAX_CORRECTIONS = 3;
+/** The most suggestions looked up to see whether the user may be shown them. */
+const MAX_CHECKED = 12;
+
 /**
  * Up to three words at the nearest edit distance among the candidates, commonest first. Only the
  * nearest: "ltunick" is one swap from "lutnick" and two edits from "tunic", and letting the farther,
- * commoner word in fills the results with tunics.
+ * commoner word in fills the results with tunics. The vocabulary is shared by every library, so
+ * `mayShow` says whether a word is in a book the user can see; one that is not is passed over as if
+ * it were in no book.
  */
-export function pickCorrections(word: string, candidates: readonly VocabCandidate[]): string[] {
+export async function pickCorrections(
+  word: string,
+  candidates: readonly VocabCandidate[],
+  mayShow: (word: string) => Promise<boolean> = () => Promise.resolve(true),
+): Promise<string[]> {
   const limit = maxCorrectionDistance(word);
   const scored = candidates
     .filter((candidate) => candidate.word !== word)
     .map((candidate) => ({ ...candidate, distance: osaDistance(word, candidate.word) }))
     .filter((candidate) => candidate.distance <= limit)
     .sort((a, b) => a.distance - b.distance || b.ndoc - a.ndoc || a.word.localeCompare(b.word));
-  if (scored.length === 0) return [];
-  const nearest = scored[0].distance;
-  return scored
-    .filter((candidate) => candidate.distance === nearest)
-    .slice(0, 3)
-    .map((candidate) => candidate.word);
+  const picked: typeof scored = [];
+  for (const candidate of scored.slice(0, MAX_CHECKED)) {
+    if (picked.length === MAX_CORRECTIONS || (picked.length > 0 && candidate.distance !== picked[0].distance)) break;
+    if (await mayShow(candidate.word)) picked.push(candidate);
+  }
+  return picked.map((candidate) => candidate.word);
 }

@@ -7,6 +7,8 @@ export interface ParsedTextQuery {
 }
 
 const TOKEN = /(-?)"([^"]*)"?|(\S+)/gu;
+/** Phones and word processors type curly quotes, which mean the same. */
+const CURLY_QUOTES = /[\u201c-\u201f\uff02]/gu;
 const EDGE_PUNCTUATION = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
 
 /**
@@ -15,7 +17,7 @@ const EDGE_PUNCTUATION = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
  */
 export function parseTextQuery(q: string): ParsedTextQuery {
   const parsed: ParsedTextQuery = { terms: [], phrases: [], excludedTerms: [], excludedPhrases: [] };
-  for (const match of q.normalize('NFC').matchAll(TOKEN)) {
+  for (const match of q.normalize('NFC').replace(CURLY_QUOTES, '"').matchAll(TOKEN)) {
     const [, minus, phrase, word] = match;
     if (phrase !== undefined) {
       const words = phrase.split(/\s+/u).filter(Boolean).join(' ');

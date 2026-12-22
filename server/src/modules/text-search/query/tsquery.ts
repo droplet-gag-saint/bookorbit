@@ -43,5 +43,5 @@ export function leaveOut<T>(items: readonly T[], k: number): T[][] {
 
 /** BM25's inverse document frequency: rare words weigh more. */
 export function idf(totalPassages: number, passagesWithWord: number): number {
-  return Math.log(1 + (totalPassages - passagesWithWord + 0.5) / (passagesWithWord + 0.5));
+  return Math.log(1 + (Math.max(totalPassages - passagesWithWord, 0) + 0.5) / (passagesWithWord + 0.5));
 }
