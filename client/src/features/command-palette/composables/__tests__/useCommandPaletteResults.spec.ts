@@ -260,6 +260,22 @@ describe('useCommandPaletteResults', () => {
     expect(mocks.fetchTextSearch).not.toHaveBeenCalled()
   })
 
+  it('is still loading, and says nothing is settled, while only the book text search runs', async () => {
+    let answer: (response: TextSearchResponse) => void = () => undefined
+    mocks.fetchTextSearch.mockReturnValue(new Promise((resolve) => (answer = resolve)))
+    const { query, isOpen, loading, settled } = setup()
+    isOpen.value = true
+    query.value = 'pickled herring'
+    await nextTick()
+    await vi.runAllTimersAsync()
+    expect(mocks.fetchTextSearch).toHaveBeenCalled()
+    expect([loading.value, settled.value]).toEqual([true, false])
+
+    answer({ query: 'pickled herring', group: 'book', total: 0, tookMs: 1, hits: [], corrections: {}, available: true })
+    await vi.runAllTimersAsync()
+    expect([loading.value, settled.value]).toEqual([false, true])
+  })
+
   it('finds places by name and settings pages by keyword', async () => {
     const { query, sections } = setup()
 

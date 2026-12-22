@@ -80,7 +80,20 @@ function indexOf(item: PaletteItem) {
   return indexByKey.value.get(item.key) ?? -1
 }
 
-watch(flatItems, () => {
+// Slower results arrive between rows already shown. Until the reader picks a row the first one stays
+// active; after that the row they picked does, wherever it has moved to.
+let picked = false
+
+watch(flatItems, (items, before) => {
+  const key = picked ? before[activeIndex.value]?.key : undefined
+  activeIndex.value = Math.max(
+    0,
+    items.findIndex((item) => item.key === key),
+  )
+})
+
+watch([query, tab], () => {
+  picked = false
   activeIndex.value = 0
 })
 
@@ -170,9 +183,11 @@ function handleKeydown(event: KeyboardEvent) {
   const count = flatItems.value.length
   if (event.key === 'ArrowDown' && count) {
     event.preventDefault()
+    picked = true
     activeIndex.value = (activeIndex.value + 1) % count
   } else if (event.key === 'ArrowUp' && count) {
     event.preventDefault()
+    picked = true
     activeIndex.value = (activeIndex.value - 1 + count) % count
   } else if (event.key === 'Enter') {
     const item = flatItems.value[activeIndex.value]
@@ -201,6 +216,7 @@ function handleItemAuxClick(item: PaletteItem, event: MouseEvent) {
 }
 
 function hover(item: PaletteItem) {
+  picked = true
   activeIndex.value = indexOf(item)
 }
 

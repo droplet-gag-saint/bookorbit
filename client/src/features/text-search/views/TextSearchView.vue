@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { Loader2, Search, TextSearch } from '@lucide/vue'
 import PageTitleRow from '@/components/page-header/PageTitleRow.vue'
 import PaginationNav from '@/components/PaginationNav.vue'
@@ -47,17 +47,26 @@ const summary = computed(() => {
   return t('textSearch.summary', { count: response.value.total, ms: formatNumber(response.value.tookMs) })
 })
 
+// A search still waiting for a pause in typing must not run once the reader has gone to another page:
+// it would replace that page's query, or call off the way there.
+function cancelInput() {
+  if (inputTimer) clearTimeout(inputTimer)
+  inputTimer = null
+}
+onBeforeRouteLeave(cancelInput)
+onUnmounted(cancelInput)
+
 function pushQuery(q: string) {
-  void router.replace({ query: q ? { q } : {} })
+  void router.replace({ name: 'text-search', query: q ? { q } : {} })
 }
 
 function onInput() {
-  if (inputTimer) clearTimeout(inputTimer)
+  cancelInput()
   inputTimer = setTimeout(() => pushQuery(input.value.trim()), INPUT_DEBOUNCE_MS)
 }
 
 function onSubmit() {
-  if (inputTimer) clearTimeout(inputTimer)
+  cancelInput()
   pushQuery(input.value.trim())
 }
 
@@ -109,7 +118,7 @@ function correctionText([word, alternatives]: [string, string[]]): string {
       </div>
       <p v-if="response.hits.length === 0" class="text-sm text-muted-foreground">{{ t('textSearch.noResults') }}</p>
       <div v-else class="flex flex-col gap-3">
-        <TextSearchBookResult v-for="hit in response.hits" :key="hit.passageId" :hit="hit" :query="response.query" />
+        <TextSearchBookResult v-for="hit in response.hits" :key="`${response.query}:${hit.passageId}`" :hit="hit" :query="response.query" />
       </div>
       <PaginationNav v-if="totalPages > 1" class="mt-6" :page="page" :total-pages="totalPages" @update:page="goToPage" />
     </template>

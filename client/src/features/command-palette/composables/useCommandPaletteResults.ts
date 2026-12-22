@@ -371,9 +371,12 @@ export function useCommandPaletteResults(query: Ref<string>, tab: Ref<PaletteTab
     return result
   })
 
-  const loading = computed(() => isSearching.value && (searchingDock.value ? dock.loading.value : books.loading.value || entitiesLoading.value))
+  const loading = computed(
+    () => isSearching.value && (searchingDock.value ? dock.loading.value : books.loading.value || entitiesLoading.value || text.loading.value),
+  )
   const settled = computed(
-    () => isSearching.value && (searchingDock.value ? dock.results.value !== null : books.settled.value && !entitiesLoading.value),
+    () =>
+      isSearching.value && (searchingDock.value ? dock.results.value !== null : books.settled.value && !entitiesLoading.value && !text.loading.value),
   )
 
   function clear() {
