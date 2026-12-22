@@ -1,18 +1,19 @@
 import { sql } from 'drizzle-orm';
 import { bigint, check, index, integer, pgTable, primaryKey, smallint, text, timestamp, varchar } from 'drizzle-orm/pg-core';
 
-import { bookFiles } from './books';
-
 /**
  * One row per book file the full-text index has read, indexed or not, so the indexer can tell a file
  * it has already seen from a new or changed one without reading it again.
+ *
+ * `file_id` is a `book_files` id without a foreign key on purpose. The shared word counts have to come
+ * down by the words of every file that leaves, which takes too long to do inside a delete of a whole
+ * library. The rows of a deleted file stay until the indexer's next check takes them out, counts
+ * included; until then no search returns them, as every search joins the books that exist.
  */
 export const textSearchFiles = pgTable(
   'text_search_files',
   {
-    fileId: integer('file_id')
-      .primaryKey()
-      .references(() => bookFiles.id, { onDelete: 'cascade' }),
+    fileId: integer('file_id').primaryKey(),
     bookId: integer('book_id').notNull(),
     sizeBytes: bigint('size_bytes', { mode: 'number' }),
     mtime: timestamp('mtime', { withTimezone: true }),

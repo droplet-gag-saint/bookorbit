@@ -1,3 +1,4 @@
+import type { TocLabel } from '../../position-converter/epub-zip';
 import type { ChapterDocument } from '../../position-converter/position-converter.core';
 import type { CfiNode } from '../../position-converter/cfi.utils';
 import { countWords, type TextSpan } from './passages';
@@ -73,12 +74,65 @@ function insideLink(node: CfiNode, block: CfiNode): boolean {
   return false;
 }
 
+/** Where in the collapsed text, in code points, each of the wanted ids is: the first text in or after its element. */
+function fragmentStarts(doc: ChapterDocument, wanted: ReadonlySet<string>): Map<string, number> {
+  const runStarts = new Map<CfiNode, number>();
+  for (const run of doc.index.runs) {
+    if (run.collapsedLength > 0) for (const { node } of run.parts) runStarts.set(node, run.collapsedStart);
+  }
+  const starts = new Map<string, number>();
+  let waiting: string[] = [];
+  const stack: CfiNode[] = [doc.root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    const start = runStarts.get(node);
+    if (start !== undefined) {
+      for (const id of waiting) starts.set(id, start);
+      waiting = [];
+    }
+    for (const id of new Set([node.attribs?.id, tagOf(node) === 'a' ? node.attribs?.name : undefined])) {
+      if (id && wanted.has(id) && !starts.has(id) && !waiting.includes(id)) waiting.push(id);
+    }
+    for (let i = (node.children?.length ?? 0) - 1; i >= 0; i--) stack.push(node.children![i]);
+  }
+  return starts;
+}
+
+interface SectionTitles {
+  /** The title in force where the section starts. */
+  first: string | null;
+  /** Titles that take over further in, by code point offset, in order. */
+  later: Array<{ at: number; label: string }>;
+  /** The section's own headings name its chapters, because the contents entries do not place them. */
+  headings: boolean;
+}
+
+/**
+ * What names a section's chapters. One contents entry names the whole section. Several, as when a book
+ * keeps all its chapters in one document, each count from the element they point at; when none of those
+ * can be found the headings decide, and without headings the first entry does.
+ */
+function sectionTitles(doc: ChapterDocument, chapter: string | null, labels: readonly TocLabel[], hasHeadings: boolean): SectionTitles {
+  if (labels.length === 0) return { first: chapter, later: [], headings: true };
+  if (new Set(labels.map(({ label }) => label)).size === 1) return { first: labels[0].label, later: [], headings: false };
+  const starts = fragmentStarts(doc, new Set(labels.flatMap(({ fragment }) => (fragment ? [fragment] : []))));
+  const later = labels
+    .flatMap(({ label, fragment }) => {
+      const at = fragment === null ? undefined : starts.get(fragment);
+      return at === undefined ? [] : [{ at, label }];
+    })
+    .sort((a, b) => a.at - b.at);
+  const whole = labels.find(({ fragment }) => fragment === null)?.label;
+  if (later.length > 0) return { first: whole ?? chapter, later, headings: false };
+  return hasHeadings ? { first: chapter, later: [], headings: true } : { first: labels[0].label, later: [], headings: false };
+}
+
 /**
  * A chapter document's text cut at its block elements (paragraphs, headings, list items), with the
- * chapter title each block falls under: the contents label pointing into the section when there is
- * one, else its headings, else `chapter` carried on from the section before.
+ * chapter title each block falls under: from the contents entries pointing into the section when
+ * there are any, else its headings, else `chapter` carried on from the section before.
  */
-export function chapterBlocks(doc: ChapterDocument, chapter: string | null, tocTitle: string | null = null): ChapterBlocks {
+export function chapterBlocks(doc: ChapterDocument, chapter: string | null, labels: readonly TocLabel[] = []): ChapterBlocks {
   const text = doc.index.collapsed;
   const utf16ByCp: number[] = [];
   for (let offset = 0; offset < text.length;) {
@@ -107,13 +161,21 @@ export function chapterBlocks(doc: ChapterDocument, chapter: string | null, tocT
   }
 
   const blocks: TextSpan[] = [];
-  let title = tocTitle ?? chapter;
+  const titles = sectionTitles(
+    doc,
+    chapter,
+    labels,
+    starts.some(({ heading }) => heading),
+  );
+  let title = titles.first;
+  let nextTitle = 0;
   let afterHeading = false;
   for (const [i, { start, heading }] of starts.entries()) {
     let end = i + 1 < starts.length ? starts[i + 1].start : text.length;
     while (end > start && text[end - 1] === ' ') end--;
     if (end <= start) continue;
     const words = countWords(text, start, end);
+    while (nextTitle < titles.later.length && utf16ByCp[titles.later[nextTitle].at] < end) title = titles.later[nextTitle++].label;
     if (!heading) {
       afterHeading = false;
       blocks.push({ start, end, words, chapter: title });
@@ -127,7 +189,7 @@ export function chapterBlocks(doc: ChapterDocument, chapter: string | null, tocT
     block.end = end;
     block.words += words;
     const label = text.slice(block.start, block.end);
-    if (tocTitle === null && label.length <= TITLE_MAX_LENGTH) title = label;
+    if (titles.headings && label.length <= TITLE_MAX_LENGTH) title = label;
     block.chapter = title;
     afterHeading = true;
   }

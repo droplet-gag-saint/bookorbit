@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, asc, eq, gt, inArray, isNull, ne, not, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, isNotNull, isNull, ne, not, or, sql } from 'drizzle-orm';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { DB } from '../../db';
@@ -99,7 +99,7 @@ export class TextSearchIndexRepository {
 
   /**
    * Files in libraries with full-text search on that have no row under the current rules, or whose
-   * bytes or book changed since they were read, in file order. `among` narrows it to those files.
+   * bytes or book changed since they were read, in file order. A missing book waits until it is back. `among` narrows it to those files.
    */
   async staleFiles(indexVersion: number, afterFileId: number, limit: number, among?: readonly number[]): Promise<QueuedFile[]> {
     if (among?.length === 0) return [];
@@ -112,6 +112,7 @@ export class TextSearchIndexRepository {
       .where(
         and(
           eligible,
+          eq(books.status, 'present'),
           gt(bookFiles.id, afterFileId),
           among ? inArray(bookFiles.id, [...among]) : undefined,
           or(
@@ -128,17 +129,17 @@ export class TextSearchIndexRepository {
   }
 
   /**
-   * Indexed files that no longer belong: their library turned full-text search off, they changed format
-   * or role, or their book gained a file in a better format.
+   * Indexed files that no longer belong: they were deleted, their library turned full-text search off,
+   * they changed format or role, or their book gained a file in a better format.
    */
   async unwantedFileIds(afterFileId: number, limit: number): Promise<number[]> {
     const rows = await this.db
       .select({ id: textSearchFiles.fileId })
       .from(textSearchFiles)
-      .innerJoin(bookFiles, eq(bookFiles.id, textSearchFiles.fileId))
-      .innerJoin(books, eq(books.id, bookFiles.bookId))
-      .innerJoin(libraries, eq(libraries.id, books.libraryId))
-      .where(and(gt(textSearchFiles.fileId, afterFileId), or(eq(libraries.fullTextSearch, false), not(eligible))))
+      .leftJoin(bookFiles, eq(bookFiles.id, textSearchFiles.fileId))
+      .leftJoin(books, eq(books.id, bookFiles.bookId))
+      .leftJoin(libraries, eq(libraries.id, books.libraryId))
+      .where(and(gt(textSearchFiles.fileId, afterFileId), or(isNull(libraries.id), eq(libraries.fullTextSearch, false), not(eligible))))
       .orderBy(asc(textSearchFiles.fileId))
       .limit(limit);
     return rows.map((row) => row.id);
@@ -178,7 +179,10 @@ export class TextSearchIndexRepository {
     });
   }
 
-  /** Per library: files the index covers, how many are indexed or could not be read, and their passages. */
+  /**
+   * Per library: files the index covers, how many are indexed or could not be read, and their passages.
+   * A missing book counts only when it was indexed before it went missing.
+   */
   async libraryCounts(): Promise<LibraryIndexCounts[]> {
     const rows = await this.db
       .select({
@@ -193,7 +197,7 @@ export class TextSearchIndexRepository {
       .innerJoin(books, eq(books.id, bookFiles.bookId))
       .innerJoin(libraries, and(eq(libraries.id, books.libraryId), eq(libraries.fullTextSearch, true)))
       .leftJoin(textSearchFiles, eq(textSearchFiles.fileId, bookFiles.id))
-      .where(eligible)
+      .where(and(eligible, or(eq(books.status, 'present'), isNotNull(textSearchFiles.fileId))))
       .groupBy(books.libraryId);
     return rows;
   }

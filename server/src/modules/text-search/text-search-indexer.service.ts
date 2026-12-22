@@ -1,3 +1,5 @@
+import { open } from 'fs/promises';
+
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import type { TextSearchIndexRun } from '@bookorbit/types';
 
@@ -5,11 +7,13 @@ import { BookChangesService } from '../../common/book-changes/book-changes.servi
 import { sanitizeLogValue } from '../../common/utils/log-sanitize.utils';
 import type { NewTextSearchPassageRow } from '../../db/schema';
 import { JobChangesService } from '../jobs/job-changes.service';
-import { EpubDomService } from '../position-converter/epub-dom.service';
 import { BookTextError } from '../story-guides/text/book-text.types';
-import { BookPassageBuilder, TEXT_SEARCH_INDEX_VERSION } from './indexing/book-passages';
+import { BookTextTimeout } from '../story-guides/text/text-worker';
+import { TEXT_SEARCH_INDEX_VERSION } from './indexing/book-passages';
+import { readEpubPassagesInWorker } from './indexing/epub-passages';
 import { readFoliatePassagesInWorker, type ReadPassages } from './indexing/foliate-passages';
 import { readPdfPassages } from './indexing/pdf-passages';
+import { ReaderUnavailableError } from './indexing/read-errors';
 import { FOLIATE_TEXT_FORMATS } from './text-search.constants';
 import { TextSearchIndexRepository, type QueuedFile, type TextSearchFile } from './text-search-index.repository';
 
@@ -19,6 +23,11 @@ const FIRST_RECONCILE_DELAY_MS = 60_000;
 /** How often the index looks for files to add or drop, which also picks up a library just turned on. */
 const RECONCILE_EVERY_MS = 2 * 60_000;
 const RECONCILE_BATCH = 500;
+/** A file that failed for a reason that may pass is read again after this long, doubling each time. */
+const FIRST_RETRY_MS = 10 * 60_000;
+const LONGEST_RETRY_MS = 24 * 60 * 60_000;
+/** A slow disk can time a book out, but a book that times out this often is recorded as unreadable. */
+const MAX_TIMEOUTS = 3;
 
 type Outcome = 'indexed' | 'unreadable' | 'too-large';
 
@@ -39,10 +48,43 @@ export interface FinishedIndexRun {
   failed: number;
 }
 
-/** How the index reads the formats that are not EPUB; replaced in tests. */
+/** A file waiting to be read again after a failure that says nothing about the book itself. */
+interface Retry {
+  libraryId: number;
+  attempts: number;
+  at: number;
+}
+
+/** How the index reads each kind of file; replaced in tests. */
 export interface PassageReaders {
+  epub(absolutePath: string): Promise<ReadPassages>;
   foliate(absolutePath: string): Promise<ReadPassages>;
   pdf(absolutePath: string): Promise<ReadPassages>;
+  /** Whether the file can be read from its disk at all. */
+  opens(absolutePath: string): Promise<boolean>;
+}
+
+async function fileOpens(absolutePath: string): Promise<boolean> {
+  try {
+    const file = await open(absolutePath, 'r');
+    try {
+      await file.read(Buffer.alloc(1), 0, 1, 0);
+    } finally {
+      await file.close();
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Postgres refused the values themselves (class 22, data exception), so storing them again fails again. */
+function refusedData(error: unknown): boolean {
+  for (let current = error; current instanceof Error; current = current.cause) {
+    const code = (current as { code?: unknown }).code;
+    if (typeof code === 'string' && code.startsWith('22')) return true;
+  }
+  return false;
 }
 
 function errorFields(error: unknown): string {
@@ -71,11 +113,12 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
   private timer: NodeJS.Timeout | null = null;
   private stopListening: (() => void) | null = null;
   private stopped = false;
-  readers: PassageReaders = { foliate: readFoliatePassagesInWorker, pdf: readPdfPassages };
+  /** Kept in memory: a restart tries every one of them again. */
+  private readonly retries = new Map<number, Retry>();
+  readers: PassageReaders = { epub: readEpubPassagesInWorker, foliate: readFoliatePassagesInWorker, pdf: readPdfPassages, opens: fileOpens };
 
   constructor(
     private readonly repository: TextSearchIndexRepository,
-    private readonly epubDom: EpubDomService,
     private readonly bookChanges: BookChangesService,
     private readonly jobChanges: JobChangesService,
   ) {}
@@ -105,6 +148,13 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
   queuedByLibrary(): Map<number, number> {
     const counts = new Map<number, number>();
     for (const libraryId of this.queued.values()) counts.set(libraryId, (counts.get(libraryId) ?? 0) + 1);
+    return counts;
+  }
+
+  /** Files in each library that could not be read for now and will be tried again. */
+  retryingByLibrary(): Map<number, number> {
+    const counts = new Map<number, number>();
+    for (const { libraryId } of this.retries.values()) counts.set(libraryId, (counts.get(libraryId) ?? 0) + 1);
     return counts;
   }
 
@@ -162,12 +212,14 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
 
   /**
    * Reads one file and replaces its passages, or removes it from the index when it no longer belongs.
-   * Says what became of it; null when it was removed rather than read.
+   * Says what became of it; null when it was removed rather than read. A failure that may pass leaves
+   * what was indexed as it is and is tried again later.
    */
   async indexFile(fileId: number): Promise<Outcome | null> {
     const file = await this.repository.findFile(fileId);
     if (!file?.enabled) {
       await this.repository.removeFile(fileId);
+      this.retries.delete(fileId);
       return null;
     }
     if (this.run) this.run.current = { libraryId: file.libraryId, bookId: file.bookId, title: file.title };
@@ -180,10 +232,25 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
     } catch (error) {
       // A file past the reading limits is refused before any of it is read.
       outcome = error instanceof BookTextError && error.reason === 'too-large' ? 'too-large' : 'unreadable';
-      this.logger.warn(`[${EVENT}] [fail] fileId=${fileId} durationMs=${Date.now() - started} ${errorFields(error)} - reading the book failed`);
+      const retry = outcome === 'unreadable' && (await this.mayPass(file, error));
+      this.logger.warn(
+        `[${EVENT}] [fail] fileId=${fileId} durationMs=${Date.now() - started} retry=${retry} ${errorFields(error)} - reading the book failed`,
+      );
+      if (retry) return this.retryLater(file);
     }
     const passages: NewTextSearchPassageRow[] = read.passages.map((passage) => ({ fileId, bookId: file.bookId, ...passage }));
-    await this.repository.replaceFile(this.fileRow(file, outcome, passages.length, read.words), passages);
+    try {
+      await this.repository.replaceFile(this.fileRow(file, outcome, passages.length, read.words), passages);
+    } catch (error) {
+      const refused = refusedData(error);
+      this.logger.error(
+        `[${EVENT}] [fail] fileId=${fileId} durationMs=${Date.now() - started} retry=${!refused} ${errorFields(error)} - storing the passages failed`,
+      );
+      if (!refused) return this.retryLater(file);
+      outcome = 'unreadable';
+      await this.repository.replaceFile(this.fileRow(file, outcome, 0, 0), []);
+    }
+    this.retries.delete(fileId);
     this.logger.debug(
       `[${EVENT}] [end] fileId=${fileId} bookId=${file.bookId} durationMs=${Date.now() - started} outcome=${outcome} passages=${passages.length} - book indexed`,
     );
@@ -194,13 +261,21 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
   private async readPassages(file: TextSearchFile): Promise<ReadPassages> {
     if (file.format === 'pdf') return await this.readers.pdf(file.absolutePath);
     if (file.format && FOLIATE_TEXT_FORMATS.has(file.format)) return await this.readers.foliate(file.absolutePath);
-    const builder = new BookPassageBuilder();
-    await this.epubDom.forEachChapter(file.absolutePath, async (section, doc, tocTitle) => {
-      builder.add(section, doc, tocTitle);
-      // A long book is read in turns, so requests are never kept waiting behind it.
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    });
-    return { passages: builder.passages, words: builder.words, full: builder.full };
+    return await this.readers.epub(file.absolutePath);
+  }
+
+  /** Whether a failed read may work later: the disk or the reader was at fault rather than the book. */
+  private async mayPass(file: TextSearchFile, error: unknown): Promise<boolean> {
+    if (error instanceof ReaderUnavailableError) return true;
+    if (error instanceof BookTextTimeout && (this.retries.get(file.id)?.attempts ?? 0) + 1 < MAX_TIMEOUTS) return true;
+    return !(await this.readers.opens(file.absolutePath));
+  }
+
+  private retryLater(file: TextSearchFile): Outcome {
+    const attempts = (this.retries.get(file.id)?.attempts ?? 0) + 1;
+    const wait = Math.min(FIRST_RETRY_MS * 2 ** (attempts - 1), LONGEST_RETRY_MS);
+    this.retries.set(file.id, { libraryId: file.libraryId, attempts, at: Date.now() + wait });
+    return 'unreadable';
   }
 
   private fileRow(file: TextSearchFile, outcome: Outcome, passages: number, words: number) {
@@ -246,13 +321,20 @@ export class TextSearchIndexerService implements OnModuleInit, OnModuleDestroy {
         after = ids[ids.length - 1];
       }
       let queued = 0;
+      const forgotten = new Set(this.retries.keys());
       for (let after = 0; ;) {
         const files = await this.repository.staleFiles(TEXT_SEARCH_INDEX_VERSION, after, RECONCILE_BATCH);
         if (files.length === 0 || this.stopped) break;
-        for (const file of files) this.enqueue(file);
-        queued += files.length;
+        for (const file of files) {
+          forgotten.delete(file.id);
+          if ((this.retries.get(file.id)?.at ?? 0) > Date.now()) continue;
+          this.enqueue(file);
+          queued += 1;
+        }
         after = files[files.length - 1]!.id;
       }
+      // No longer waiting to be read: deleted, missing, or in a library that turned search off.
+      if (!this.stopped) for (const id of forgotten) this.retries.delete(id);
       if (removed + queued > 0)
         this.logger.log(
           `[${EVENT}.reconcile] [end] durationMs=${Date.now() - started} removed=${removed} queued=${queued} - full-text index reconciled`,

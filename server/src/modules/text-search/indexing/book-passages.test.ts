@@ -1,8 +1,8 @@
 import { join } from 'path';
 
-import { EpubDomService } from '../../position-converter/epub-dom.service';
-import { cfiRangeToCollapsed, type ChapterDocument } from '../../position-converter/position-converter.core';
+import { cfiRangeToCollapsed, parseChapterDocument, type ChapterDocument } from '../../position-converter/position-converter.core';
 import { BookPassageBuilder, cleanPassageText, type BookPassage } from './book-passages';
+import { forEachEpubChapter } from './epub-passages';
 import { PASSAGE_MAX_WORDS, PASSAGE_MIN_WORDS } from './passages';
 
 const FIXTURE = join(__dirname, '../../story-guides/test-fixtures/a-study-in-scarlet.epub');
@@ -13,10 +13,9 @@ describe('BookPassageBuilder on A Study in Scarlet', () => {
 
   beforeAll(async () => {
     const builder = new BookPassageBuilder();
-    await new EpubDomService(null as never).forEachChapter(FIXTURE, (section, doc, tocTitle) => {
+    await forEachEpubChapter(FIXTURE, (section, doc, labels) => {
       docs.set(section, doc);
-      builder.add(section, doc, tocTitle);
-      return Promise.resolve();
+      builder.add(section, doc, labels);
     });
     passages = builder.passages;
   });
@@ -54,6 +53,14 @@ describe('BookPassageBuilder on A Study in Scarlet', () => {
     expect(passage!.body).not.toMatch(/^\s|\s$|\s{2}/);
     const raw = [...docs.get(passage!.section)!.index.collapsed].slice(passage!.startCp, passage!.endCp).join('');
     expect(raw.replace(/\s+/g, ' ').trim()).toBe(passage!.body);
+  });
+});
+
+describe('BookPassageBuilder chapter titles', () => {
+  it('cleans a title as it does the text, so Postgres never gets a NUL', () => {
+    const builder = new BookPassageBuilder();
+    builder.add(0, parseChapterDocument('<html><body><p>They sailed.</p></body></html>'), [{ label: 'Chap\u0000ter\u00ad 1', fragment: null }]);
+    expect(builder.passages.map((passage) => passage.chapterTitle)).toEqual(['Chapter 1']);
   });
 });
 

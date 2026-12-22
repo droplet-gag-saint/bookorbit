@@ -1,3 +1,4 @@
+import type { TocLabel } from '../../position-converter/epub-zip';
 import { collapsedRangeToCfi, type ChapterDocument } from '../../position-converter/position-converter.core';
 import { chapterBlocks } from './chapter-blocks';
 import { packPassages } from './passages';
@@ -49,9 +50,9 @@ export class BookPassageBuilder {
     return this.passages.reduce((total, passage) => total + passage.words, 0);
   }
 
-  add(section: number, doc: ChapterDocument, tocTitle: string | null = null): void {
+  add(section: number, doc: ChapterDocument, labels: readonly TocLabel[] = []): void {
     if (this.full) return;
-    const read = chapterBlocks(doc, this.chapter, tocTitle);
+    const read = chapterBlocks(doc, this.chapter, labels);
     this.chapter = read.chapterAtEnd;
     if (read.contents) return;
     this.chars += read.text.length;
@@ -66,7 +67,7 @@ export class BookPassageBuilder {
         startCp,
         endCp,
         words: span.words,
-        chapterTitle: span.chapter,
+        chapterTitle: span.chapter === null ? null : cleanPassageText(span.chapter) || null,
         cfi: collapsedRangeToCfi(doc, section, startCp, endCp),
         body,
       });

@@ -2,9 +2,11 @@ import { spawn } from 'child_process';
 import { StringDecoder } from 'string_decoder';
 
 import { BookTextError } from '../../story-guides/text/book-text.types';
+import { BookTextTimeout } from '../../story-guides/text/text-worker';
 import { cleanPassageText, MAX_INDEXED_CHARS, type BookPassage } from './book-passages';
 import type { ReadPassages } from './foliate-passages';
 import { countWords, packPassages, type TextSpan } from './passages';
+import { ReaderUnavailableError } from './read-errors';
 
 /** A PDF that poppler cannot read in this time counts as unreadable. */
 const PDF_TEXT_TIMEOUT_MS = 5 * 60 * 1000;
@@ -31,7 +33,7 @@ export function readPdfPages(absolutePath: string, maxChars = MAX_INDEXED_CHARS)
     };
     const timer = setTimeout(() => {
       child.kill('SIGKILL');
-      finish(() => reject(new BookTextError('unreadable', 'reading the PDF timed out')));
+      finish(() => reject(new BookTextTimeout()));
     }, PDF_TEXT_TIMEOUT_MS);
     timer.unref?.();
     child.stdout.on('data', (chunk: Buffer) => {
@@ -42,7 +44,7 @@ export function readPdfPages(absolutePath: string, maxChars = MAX_INDEXED_CHARS)
         child.kill('SIGKILL');
       }
     });
-    child.on('error', (error) => finish(() => reject(new BookTextError('unreadable', error.message))));
+    child.on('error', (error) => finish(() => reject(new ReaderUnavailableError(error.message))));
     child.on('close', (code) => {
       if (!full && code !== 0) {
         finish(() => reject(new BookTextError('unreadable', `pdftotext exited with code ${code}`)));

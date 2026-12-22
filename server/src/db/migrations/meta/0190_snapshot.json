@@ -30427,17 +30427,7 @@
           "with": {}
         }
       },
-      "foreignKeys": {
-        "text_search_files_file_id_book_files_id_fk": {
-          "name": "text_search_files_file_id_book_files_id_fk",
-          "tableFrom": "text_search_files",
-          "tableTo": "book_files",
-          "columnsFrom": ["file_id"],
-          "columnsTo": ["id"],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},

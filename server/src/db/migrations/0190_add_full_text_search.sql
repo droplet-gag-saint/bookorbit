@@ -36,7 +36,6 @@ CREATE TABLE "text_search_vocab" (
 );
 --> statement-breakpoint
 ALTER TABLE "libraries" ADD COLUMN "full_text_search" boolean DEFAULT false NOT NULL;--> statement-breakpoint
-ALTER TABLE "text_search_files" ADD CONSTRAINT "text_search_files_file_id_book_files_id_fk" FOREIGN KEY ("file_id") REFERENCES "public"."book_files"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "text_search_passages" ADD CONSTRAINT "text_search_passages_file_id_text_search_files_file_id_fk" FOREIGN KEY ("file_id") REFERENCES "public"."text_search_files"("file_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "text_search_files_book_idx" ON "text_search_files" USING btree ("book_id");--> statement-breakpoint
 CREATE INDEX "text_search_passages_book_idx" ON "text_search_passages" USING btree ("book_id");--> statement-breakpoint

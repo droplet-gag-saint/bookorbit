@@ -2,6 +2,7 @@ import { openAsBlob } from 'fs';
 
 import { parseChapterDocument } from '../../position-converter/position-converter.core';
 import { BOOK_TEXT_LIMITS, type BookTextLimits } from '../../story-guides/text/book-text-limits';
+import { BookTextError } from '../../story-guides/text/book-text.types';
 import { textWorkerFile } from '../../story-guides/text/book-text-reader';
 import { FOLIATE_DIR, installFoliateGlobals, openBook, sectionTitles } from '../../story-guides/text/foliate-book-text';
 import { startTextWorker, textWorkerAnswer } from '../../story-guides/text/text-worker';
@@ -44,10 +45,28 @@ function parseAsTheReaderLoads(book: object): void {
   };
 }
 
+const MOBI_MAGIC_OFFSET = 60;
+const MOBI_MAGIC = 'BOOKMOBI';
+const FIRST_RECORD_OFFSET = 78;
+const ENCRYPTION_FIELD = 12;
+
+/**
+ * The encryption field of the PalmDOC header, which opens a Kindle file's first record. foliate never
+ * looks at it and would hand back a protected book's text still scrambled.
+ */
+export async function isEncryptedMobi(blob: Blob): Promise<boolean> {
+  if ((await blob.slice(MOBI_MAGIC_OFFSET, MOBI_MAGIC_OFFSET + MOBI_MAGIC.length).text()) !== MOBI_MAGIC) return false;
+  const view = async (at: number, length: number) => new DataView(await blob.slice(at, at + length).arrayBuffer());
+  const record = await view(FIRST_RECORD_OFFSET, 4);
+  if (record.byteLength < 4) return false;
+  const field = await view(record.getUint32(0) + ENCRYPTION_FIELD, 2);
+  return field.byteLength === 2 && field.getUint16(0) !== 0;
+}
+
 /**
  * Reads a MOBI, AZW3 or AZW book's passages with foliate-js, the way the web reader opens it, so each
  * passage's CFI lands where the reader puts it. Runs inside a text worker. Throws `BookTextError` with
- * `too-large` for a file past `limits`.
+ * `too-large` for a file past `limits`, and `unreadable` for a copy-protected one.
  */
 export async function readFoliatePassages(
   absolutePath: string,
@@ -55,7 +74,9 @@ export async function readFoliatePassages(
   limits: BookTextLimits = BOOK_TEXT_LIMITS,
 ): Promise<ReadPassages> {
   installFoliateGlobals();
-  const { book } = await openBook(await openAsBlob(absolutePath), foliateDir, limits);
+  const blob = await openAsBlob(absolutePath);
+  if (await isEncryptedMobi(blob)) throw new BookTextError('unreadable', 'the book is copy-protected');
+  const { book } = await openBook(blob, foliateDir, limits);
   parseAsTheReaderLoads(book);
   const titles = await sectionTitles(book);
   const serializer = new XMLSerializer();
@@ -64,7 +85,12 @@ export async function readFoliatePassages(
     if (builder.full) break;
     try {
       const doc = section.createDocument ? await section.createDocument() : null;
-      if (doc) builder.add(index, parseChapterDocument(serializer.serializeToString(doc)), titles.get(index)?.[0] ?? null);
+      if (doc)
+        builder.add(
+          index,
+          parseChapterDocument(serializer.serializeToString(doc)),
+          (titles.get(index) ?? []).map((label) => ({ label, fragment: null })),
+        );
     } catch {
       // A section foliate cannot build is one the reader cannot show either.
     }

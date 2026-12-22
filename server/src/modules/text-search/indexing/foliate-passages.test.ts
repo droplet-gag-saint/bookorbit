@@ -1,3 +1,5 @@
+import { mkdtemp, readFile, rm, writeFile } from 'fs/promises';
+import { tmpdir } from 'os';
 import { join } from 'path';
 
 import { describe, expect, it } from 'vitest';
@@ -24,6 +26,20 @@ describe('readFoliatePassages', { timeout: 60_000 }, () => {
     await expect(
       readFoliatePassages(join(FIXTURES, 'a-study-in-scarlet.mobi'), FOLIATE_DIR, { ...BOOK_TEXT_LIMITS, maxFileBytes: 1000 }),
     ).rejects.toMatchObject({ reason: 'too-large' });
+  });
+
+  it.each(['mobi', 'azw3'])('refuses a copy-protected %s rather than indexing its scrambled text', async (format) => {
+    const dir = await mkdtemp(join(tmpdir(), 'bookorbit-protected-'));
+    try {
+      const bytes = await readFile(join(FIXTURES, `a-study-in-scarlet.${format}`));
+      // The encryption field of the PalmDOC header, in the file's first record.
+      bytes.writeUInt16BE(2, bytes.readUInt32BE(78) + 12);
+      const path = join(dir, `protected.${format}`);
+      await writeFile(path, bytes);
+      await expect(readFoliatePassages(path)).rejects.toMatchObject({ reason: 'unreadable', message: 'the book is copy-protected' });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('reads the same passages in a worker thread', async () => {
