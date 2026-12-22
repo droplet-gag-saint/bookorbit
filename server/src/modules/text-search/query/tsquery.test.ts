@@ -1,4 +1,4 @@
-import { andTsQuery, idf, leaveOut, notTsQuery, orTsQuery, tsqueryLexemes } from './tsquery';
+import { andTsQuery, followedByTsQuery, idf, leaveOut, notTsQuery, orTsQuery, tsqueryLexemes, wordTsQuery } from './tsquery';
 
 describe('tsquery text', () => {
   it('reads the lexemes Postgres printed, quotes and all', () => {
@@ -11,6 +11,20 @@ describe('tsquery text', () => {
     expect(andTsQuery(["'frog'", '', "'plagu'"])).toBe("( 'frog' ) & ( 'plagu' )");
     expect(orTsQuery(["'lutnick'"])).toBe("( 'lutnick' )");
     expect(notTsQuery("'astrophag'")).toBe("!( 'astrophag' )");
+  });
+});
+
+describe('followedByTsQuery', () => {
+  it('chains words in order, bracketing only the ones with alternatives', () => {
+    expect(followedByTsQuery(["'poudre'", '', "( 'amande' ) | ( 'amandes' )"])).toBe("'poudre' <-> ( ( 'amande' ) | ( 'amandes' ) )");
+    expect(followedByTsQuery(["'fleur'", "'demi-sel' <-> 'demi' <-> 'sel'"])).toBe("'fleur' <-> 'demi-sel' <-> 'demi' <-> 'sel'");
+  });
+});
+
+describe('wordTsQuery', () => {
+  it('quotes a word so it reads back unchanged', () => {
+    expect(wordTsQuery("o'brien\\")).toBe("'o''brien\\\\'");
+    expect(tsqueryLexemes(wordTsQuery("o'brien"))).toEqual(["o'brien"]);
   });
 });
 

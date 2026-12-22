@@ -55,25 +55,20 @@ export const textSearchPassages = pgTable(
   (t) => [
     primaryKey({ columns: [t.fileId, t.seq] }),
     index('text_search_passages_book_idx').on(t.bookId),
-    // Must match TEXT_SEARCH_TSVECTOR in the search repository, or the planner cannot use it.
-    index('text_search_passages_tsv_idx').using('gin', sql`to_tsvector('english'::regconfig, ${t.body})`),
+    // Must match TSVECTOR in the search repository, or the planner cannot use it. Words are kept whole, without
+    // accents and in no particular language; `bookorbit_text` is created with the Postgres extensions.
+    index('text_search_passages_tsv_idx').using('gin', sql`to_tsvector('public.bookorbit_text'::regconfig, ${t.body})`),
   ],
 );
 
-/** How many passages each stemmed word appears in: the rarity the ranking weighs words by. */
-export const textSearchLexemes = pgTable('text_search_lexemes', {
-  lexeme: text('lexeme').primaryKey(),
-  ndoc: integer('ndoc').notNull(),
-});
-
-/** Every unstemmed word of three or more letters and its passage count, for spelling suggestions. */
-export const textSearchVocab = pgTable(
-  'text_search_vocab',
+/** Every word in the passages, lowercase and without accents, and how many passages hold it: for ranking, word forms and spelling. */
+export const textSearchWords = pgTable(
+  'text_search_words',
   {
     word: text('word').primaryKey(),
     ndoc: integer('ndoc').notNull(),
   },
-  (t) => [index('text_search_vocab_word_trgm_idx').using('gin', t.word.op('gin_trgm_ops'))],
+  (t) => [index('text_search_words_trgm_idx').using('gin', t.word.op('gin_trgm_ops'))],
 );
 
 export type TextSearchFileRow = typeof textSearchFiles.$inferSelect;

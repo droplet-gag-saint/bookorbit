@@ -10,8 +10,13 @@ describe('parseTextQuery', () => {
     });
   });
 
-  it('strips punctuation at the ends of words but keeps it inside them', () => {
-    expect(parseTextQuery('Sherlock, doesn’t (Watson)').terms).toEqual(['Sherlock', 'doesn’t', 'Watson']);
+  it('strips punctuation at the ends of words', () => {
+    expect(parseTextQuery('Sherlock, doesn’t (Watson)').terms).toEqual(['Sherlock', 'doesn', 't', 'Watson']);
+  });
+
+  it('splits an elided or compound word into its parts, except when it is left out', () => {
+    expect(parseTextQuery("poudre d'amande -l’orange")).toMatchObject({ terms: ['poudre', 'd', 'amande'], excludedTerms: ['l’orange'] });
+    expect(parseTextQuery('petit-beurre apollo-11 10-12').terms).toEqual(['petit', 'beurre', 'apollo', '11', '10-12']);
   });
 
   it('reads an unclosed quote to the end, and a lone minus as nothing', () => {

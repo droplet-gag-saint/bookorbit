@@ -4,14 +4,16 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 
 import { DB } from '../../db';
 import * as schema from '../../db/schema';
-import type { TsQueryText } from './query/tsquery';
 import type { VocabCandidate } from './query/corrections';
+import { FALLBACK_STEMMER, stemmerNames } from './query/stemmers';
+import type { TsQueryText } from './query/tsquery';
+import { TEXT_SEARCH_CONFIG } from './text-search.constants';
 
 type Db = NodePgDatabase<typeof schema>;
 export type SearchTx = Parameters<Parameters<Db['transaction']>[0]>[0];
 
 /** The indexed expression, written exactly as the GIN index is, or the planner cannot use the index. */
-const TSVECTOR = sql.raw(`to_tsvector('english'::regconfig, p.body)`);
+const TSVECTOR = sql.raw(`to_tsvector('${TEXT_SEARCH_CONFIG}'::regconfig, p.body)`);
 const HIGHLIGHT_START = '\u0002';
 const HIGHLIGHT_STOP = '\u0003';
 const HEADLINE_OPTIONS = `StartSel=${HIGHLIGHT_START}, StopSel=${HIGHLIGHT_STOP}, MaxWords=35, MinWords=15, ShortWord=3, MaxFragments=2, FragmentDelimiter=" … "`;
@@ -20,8 +22,8 @@ const STATEMENT_TIMEOUT_MS = 10_000;
 /** Passages ranked for one book when results are grouped by book. */
 const CANDIDATES_PER_BOOK = 3;
 const TRIGRAM_THRESHOLD = 0.25;
-/** Passages with some form of a word that are looked through for the word exactly as spelled. */
-const SPELLING_CHECK_PASSAGES = 200;
+/** Languages below this share of the books are left out: one book must not bring its stop words and word forms to every search. */
+const MIN_LANGUAGE_SHARE = 0.05;
 
 /** One way a passage can match, worth `weight` towards its coverage when it does. */
 export interface SearchBranch {
@@ -60,6 +62,11 @@ export interface StageRow {
   snippet: string;
 }
 
+export interface WordForms {
+  common: boolean;
+  forms: string[];
+}
+
 function intList(ids: readonly number[]): SQL {
   return sql.join(
     ids.map((id) => sql`${id}::int`),
@@ -82,12 +89,15 @@ export function snippetHtml(raw: string | null): string {
 export class TextSearchRepository {
   constructor(@Inject(DB) private readonly db: Db) {}
 
-  /** Runs a whole search in one read-only transaction with a time limit. */
+  /**
+   * Runs a whole search in one read-only transaction with a time limit. Sequential scans are off because the
+   * planner takes one for a word in few passages, and that parses the text of every passage again.
+   */
   async read<T>(work: (tx: SearchTx) => Promise<T>): Promise<T> {
     return await this.db.transaction(
       async (tx) => {
         await tx.execute(
-          sql`select set_config('statement_timeout', ${String(STATEMENT_TIMEOUT_MS)}, true), set_config('pg_trgm.similarity_threshold', ${String(TRIGRAM_THRESHOLD)}, true)`,
+          sql`select set_config('statement_timeout', ${String(STATEMENT_TIMEOUT_MS)}, true), set_config('pg_trgm.similarity_threshold', ${String(TRIGRAM_THRESHOLD)}, true), set_config('enable_seqscan', 'off', true)`,
         );
         return await work(tx);
       },
@@ -95,11 +105,11 @@ export class TextSearchRepository {
     );
   }
 
-  /** Each word or phrase as Postgres' own English tsquery text, in order: empty for a stop word. */
+  /** Each word or phrase as Postgres' own tsquery text, in order: empty for one without a letter or digit. */
   async toTsQueries(tx: SearchTx, words: readonly string[]): Promise<TsQueryText[]> {
     if (words.length === 0) return [];
     const result = await tx.execute<{ q: string }>(
-      sql`select phraseto_tsquery('english'::regconfig, w)::text as q from unnest(array[${sql.join(
+      sql`select phraseto_tsquery(${TEXT_SEARCH_CONFIG}::regconfig, w)::text as q from unnest(array[${sql.join(
         words.map((word) => sql`${word}::text`),
         sql`, `,
       )}]) with ordinality t(w, i) order by i`,
@@ -109,13 +119,59 @@ export class TextSearchRepository {
 
   async lexemeCounts(tx: SearchTx, lexemes: readonly string[]): Promise<Map<string, number>> {
     if (lexemes.length === 0) return new Map();
-    const result = await tx.execute<{ lexeme: string; ndoc: number }>(
-      sql`select lexeme, ndoc from text_search_lexemes where lexeme in (${sql.join(
+    const result = await tx.execute<{ word: string; ndoc: number }>(
+      sql`select word, ndoc from text_search_words where word in (${sql.join(
         lexemes.map((lexeme) => sql`${lexeme}`),
         sql`, `,
       )})`,
     );
-    return new Map(result.rows.map((row) => [row.lexeme, Number(row.ndoc)]));
+    return new Map(result.rows.map((row) => [row.word, Number(row.ndoc)]));
+  }
+
+  /** The stemming dictionaries Postgres has for the main languages of the indexed books; English when none is known. */
+  async stemmers(tx: SearchTx): Promise<string[]> {
+    const languages = await tx.execute<{ language: string; books: number }>(
+      sql`select m.language, count(*)::int as books from text_search_files f join book_metadata m on m.book_id = f.book_id where m.language is not null group by 1`,
+    );
+    const books = new Map<string, number>();
+    for (const row of languages.rows) for (const name of stemmerNames([row.language])) books.set(name, (books.get(name) ?? 0) + row.books);
+    const result = await tx.execute<{ dictname: string }>(
+      sql`select dictname from pg_ts_dict where dictnamespace = 'pg_catalog'::regnamespace and dictname in (${sql.join(
+        [...books.keys(), FALLBACK_STEMMER].map((name) => sql`${name}`),
+        sql`, `,
+      )})`,
+    );
+    const own = result.rows.map((row) => row.dictname).filter((name) => books.has(name));
+    if (own.length === 0) return [FALLBACK_STEMMER];
+    const total = own.reduce((sum, name) => sum + books.get(name)!, 0);
+    return own.filter((name) => books.get(name)! >= MIN_LANGUAGE_SHARE * total);
+  }
+
+  /**
+   * For each typed word and its lexeme, in order: whether it is a stop word in one of the main languages,
+   * and the words of the books that share its stem, such as its plural, stop words aside. Matching stems here rather than in
+   * the index lets one index serve books in any mix of languages. Postgres reads the 11 of "Apollo-11" as
+   * minus eleven, so a number also matches that.
+   */
+  async wordForms(tx: SearchTx, words: readonly { raw: string; lexeme: string }[], stemmers: readonly string[]): Promise<WordForms[]> {
+    if (words.length === 0) return [];
+    const result = await tx.execute<{ common: boolean; forms: string[] }>(sql`
+      select exists (select from unnest(${sql.param(stemmers)}::text[]) d where ts_lexize(d::regdictionary, lower(w.raw)) = '{}') as common,
+        array(
+          select distinct v.word
+          from unnest(${sql.param(stemmers)}::text[]) d
+          cross join lateral (select ts_lexize(d::regdictionary, w.lexeme) as stem) s
+          join text_search_words v
+            on v.word like left(s.stem[1], greatest(2, length(s.stem[1]) - 1)) || '%' and ts_lexize(d::regdictionary, v.word) = s.stem
+          where w.lexeme ~ '^[[:alpha:]]+$'
+            and (v.word = w.lexeme or not exists (select from unnest(${sql.param(stemmers)}::text[]) o where ts_lexize(o::regdictionary, v.word) = '{}'))
+          union all
+          select word from text_search_words where w.lexeme ~ '^[0-9]+$' and word in (w.lexeme, '-' || w.lexeme)
+        ) as forms
+      from unnest(${sql.param(words.map((word) => word.raw))}::text[], ${sql.param(words.map((word) => word.lexeme))}::text[])
+        with ordinality w(raw, lexeme, i)
+      order by i`);
+    return result.rows;
   }
 
   async totalPassages(tx: SearchTx): Promise<number> {
@@ -126,37 +182,23 @@ export class TextSearchRepository {
   /** Words in the books that look like `word`, by trigram similarity. */
   async vocabCandidates(tx: SearchTx, word: string): Promise<VocabCandidate[]> {
     const result = await tx.execute<{ word: string; ndoc: number }>(
-      sql`select word, ndoc from text_search_vocab where word % ${word} and word <> ${word} order by similarity(word, ${word}) desc limit 50`,
+      sql`select word, ndoc from text_search_words where word % ${word} and word <> ${word} and word ~ '^[[:alpha:]]+$' order by similarity(word, ${word}) desc limit 50`,
     );
     return result.rows.map((row) => ({ word: row.word, ndoc: Number(row.ndoc) }));
   }
 
-  /** Whether a passage the user can see matches. */
-  async anyVisible(tx: SearchTx, tsquery: TsQueryText, visible: SQL | undefined): Promise<boolean> {
-    const result = await tx.execute<{ found: boolean }>(sql`select exists (${this.visiblePassages(tsquery, visible)}) as found`);
-    return result.rows[0]?.found === true;
-  }
-
   /**
-   * Whether a passage the user can see holds `word` spelled exactly so. `tsquery` is the word's own, which
-   * also finds its other forms; a stop word has none, and is in every book.
+   * Whether a passage the user can see matches. `offset 0` keeps the planner from walking the passages book
+   * by book, which parses all their text; as it is, the first visible one ends it.
    */
-  async spelledInVisible(tx: SearchTx, word: string, tsquery: TsQueryText, visible: SQL | undefined): Promise<boolean> {
-    if (!tsquery) return true;
+  async anyVisible(tx: SearchTx, tsquery: TsQueryText, visible: SQL | undefined): Promise<boolean> {
     const result = await tx.execute<{ found: boolean }>(sql`
-      with some_form as materialized (${this.visiblePassages(tsquery, visible)} limit ${SPELLING_CHECK_PASSAGES})
       select exists (
-        select 1 from some_form join text_search_passages p using (file_id, seq)
-        where to_tsvector('simple'::regconfig, p.body) @@ phraseto_tsquery('simple'::regconfig, ${word}::text)) as found`);
+        select from (select p.book_id from text_search_passages p where ${TSVECTOR} @@ ${tsquery}::tsquery offset 0) p
+        join books on books.id = p.book_id
+        join libraries l on l.id = books.library_id and l.full_text_search
+        where ${visible ?? sql`true`}) as found`);
     return result.rows[0]?.found === true;
-  }
-
-  private visiblePassages(tsquery: TsQueryText, visible: SQL | undefined): SQL {
-    return sql`
-      select p.file_id, p.seq from text_search_passages p
-      join books on books.id = p.book_id
-      join libraries l on l.id = books.library_id and l.full_text_search
-      where ${TSVECTOR} @@ ${tsquery}::tsquery${visible ? sql` and ${visible}` : sql``}`;
   }
 
   /**
@@ -225,7 +267,7 @@ export class TextSearchRepository {
         limit ${stage.limit} offset ${stage.offset})
       select page.file_id, page.seq, page.book_id, page.match_count::int as match_count, page.score::float8 as score,
              (${total})::int as total, p.section, p.chapter_title, p.cfi, f.format,
-             ts_headline('english'::regconfig, p.body, ${stage.highlightQuery}::tsquery, ${HEADLINE_OPTIONS}) as snippet
+             ts_headline(${TEXT_SEARCH_CONFIG}::regconfig, p.body, ${stage.highlightQuery}::tsquery, ${HEADLINE_OPTIONS}) as snippet
       from page join text_search_passages p using (file_id, seq) join book_files f on f.id = page.file_id
       order by page.score desc, page.book_id, page.file_id, page.seq`);
 

@@ -8,6 +8,19 @@ export function tsqueryLexemes(tsquery: TsQueryText): string[] {
   return [...tsquery.matchAll(LEXEME)].map((match) => match[1].replaceAll("''", "'"));
 }
 
+/** A word already in the index, as a tsquery. */
+export function wordTsQuery(word: string): TsQueryText {
+  return `'${word.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`;
+}
+
+/** Each part right after the one before it. Only alternatives are bracketed: a bracketed phrase would count its gap from its last word. */
+export function followedByTsQuery(parts: readonly TsQueryText[]): TsQueryText {
+  return parts
+    .filter(Boolean)
+    .map((part) => (part.includes(' | ') ? `( ${part} )` : part))
+    .join(' <-> ');
+}
+
 export function andTsQuery(parts: readonly TsQueryText[]): TsQueryText {
   return parts
     .filter(Boolean)

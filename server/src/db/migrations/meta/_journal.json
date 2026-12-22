@@ -1338,6 +1338,13 @@
       "when": 1797739912275,
       "tag": "0190_add_full_text_search",
       "breakpoints": true
+    },
+    {
+      "idx": 191,
+      "version": "7",
+      "when": 1797979203777,
+      "tag": "0191_search_text_in_any_language",
+      "breakpoints": true
     }
   ]
 }

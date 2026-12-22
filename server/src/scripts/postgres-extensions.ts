@@ -17,6 +17,14 @@ export async function installPostgresExtensions(executor: SqlExecutor): Promise<
     STRICT
     AS $function$ SELECT public.unaccent('public.unaccent', value) $function$;
 
+    DO $config$ BEGIN
+      IF NOT EXISTS (SELECT FROM pg_ts_config WHERE cfgname = 'bookorbit_text' AND cfgnamespace = 'public'::regnamespace) THEN
+        CREATE TEXT SEARCH CONFIGURATION public.bookorbit_text (COPY = pg_catalog.simple);
+        ALTER TEXT SEARCH CONFIGURATION public.bookorbit_text
+          ALTER MAPPING FOR word, numword, hword, numhword, hword_part, hword_numpart WITH public.unaccent, pg_catalog.simple;
+      END IF;
+    END $config$;
+
     CREATE OR REPLACE FUNCTION public.bookorbit_natural_key_v1(value text)
     RETURNS text
     LANGUAGE sql

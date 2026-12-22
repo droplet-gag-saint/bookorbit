@@ -27,11 +27,14 @@ import {
 
 const AZW3 = join(__dirname, '..', 'src', 'modules', 'story-guides', 'test-fixtures', 'a-study-in-scarlet.azw3');
 const TEXT = 'The quartermaster counted forty-two barrels of pickled herring on the quay before dawn, and then counted them again.';
+const FRENCH_TEXT =
+  'Dans la cuisine, la capitaine préparait des gâteaux moelleux avec de la poudre d’amandes, un œuf et du thé fumé, puis les offrait à ses matelots d’Apollo-11.';
 
 describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
   let ctx!: ReaderStateIsolationE2EContext;
   let library!: Awaited<ReturnType<typeof createLibraryWithFolder>>;
   let book!: LocatedBookFile;
+  let frenchBook!: LocatedBookFile;
   let reader!: TestUserSession;
   let outsider!: TestUserSession;
 
@@ -88,15 +91,11 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
   };
 
   /** Words whose stored count differs from what the passages really hold. */
-  const wrongCounts = async (table: 'text_search_lexemes' | 'text_search_vocab'): Promise<unknown[]> => {
-    const [column, config, letters] =
-      table === 'text_search_vocab' ? ['word', 'simple', `where word ~ '^[[:alpha:]]{3,}$'`] : ['lexeme', 'english', ''];
-    const result = await ctx.db.execute(
-      sql.raw(`select coalesce(stored.${column}, held.word) as word, stored.ndoc as stored, held.ndoc as held from ${table} stored
-        full join (select word, ndoc from ts_stat('select to_tsvector(''${config}'', body) from text_search_passages') ${letters}) held
-          on held.word = stored.${column}
-        where stored.ndoc is distinct from held.ndoc`),
-    );
+  const wrongCounts = async (): Promise<unknown[]> => {
+    const result = await ctx.db.execute(sql`
+      select coalesce(stored.word, held.word) as word, stored.ndoc as stored, held.ndoc as held from text_search_words stored
+      full join ts_stat('select to_tsvector(''public.bookorbit_text'', body) from text_search_passages') held on held.word = stored.word
+      where stored.ndoc is distinct from held.ndoc`);
     return result.rows;
   };
 
@@ -105,8 +104,12 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
     library = await createLibraryWithFolder(ctx, { name: `text-search-${randomUUID()}` });
     await ctx.db.update(schema.libraries).set({ fullTextSearch: true }).where(eq(schema.libraries.id, library.libraryId));
     const path = await createEpubFixture(library.folderPath, 'herring.epub', { title: `Herring ${randomUUID()}`, bodyText: TEXT });
+    const frenchPath = await createEpubFixture(library.folderPath, 'capitaine.epub', { title: `Capitaine ${randomUUID()}`, bodyText: FRENCH_TEXT });
     await triggerAndWaitForLibraryScan(ctx, library.libraryId);
     book = await locateBookByAbsolutePath(ctx, path);
+    frenchBook = await locateBookByAbsolutePath(ctx, frenchPath);
+    await ctx.db.update(schema.bookMetadata).set({ language: 'English' }).where(eq(schema.bookMetadata.bookId, book.bookId));
+    await ctx.db.update(schema.bookMetadata).set({ language: 'fre' }).where(eq(schema.bookMetadata.bookId, frenchBook.bookId));
     await reindex();
 
     reader = await createUserAndLogin(ctx);
@@ -137,6 +140,34 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
     const result = await search(reader.accessToken, 'quartermastr herring');
     expect(result.corrections).toEqual({ quartermastr: ['quartermaster'] });
     expect(result.hits.some((hit) => hit.bookId === book.bookId)).toBe(true);
+  });
+
+  it.each([
+    ['without its accents or capitals', 'GATEAUX MOELLEUX'],
+    ['in the singular', 'gâteau moelleux'],
+    ['with a ligature typed as two letters', 'oeufs fumé'],
+    ['after an elision', "poudre d'amande"],
+    ['with its stop words left to chance', 'le gâteau sur la capitaine'],
+  ])('finds a word %s, in the language of its book', async (_, q) => {
+    const result = await search(reader.accessToken, q);
+    expect(result.hits.map((hit) => hit.bookId)).toEqual([frenchBook.bookId]);
+    expect(result).toMatchObject({ corrections: {} });
+  });
+
+  it('finds other forms of an English word in the same library', async () => {
+    const result = await search(reader.accessToken, 'herrings barrel');
+    expect(result.hits.map((hit) => hit.bookId)).toEqual([book.bookId]);
+    expect(result.hits[0]?.snippet).toContain('<mark>barrels</mark>');
+  });
+
+  it('keeps a quoted phrase as typed, forms aside', async () => {
+    expect((await search(reader.accessToken, '"gateaux moelleux"')).hits.map((hit) => hit.bookId)).toEqual([frenchBook.bookId]);
+    expect((await search(reader.accessToken, '"gâteau moelleux"')).hits).toEqual([]);
+  });
+
+  it('finds a number after a hyphen or on its own', async () => {
+    expect((await search(reader.accessToken, 'apollo-11')).hits.map((hit) => hit.bookId)).toEqual([frenchBook.bookId]);
+    expect((await search(reader.accessToken, 'apollo 11')).hits.map((hit) => hit.bookId)).toEqual([frenchBook.bookId]);
   });
 
   it('honours quoted phrases and exclusions', async () => {
@@ -215,8 +246,7 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
     expect((await search(reader.accessToken, 'quokka')).total).toBe(0);
     await reindex();
     expect(await ctx.db.select().from(schema.textSearchPassages).where(eq(schema.textSearchPassages.bookId, id!))).toEqual([]);
-    expect(await wrongCounts('text_search_lexemes')).toEqual([]);
-    expect(await wrongCounts('text_search_vocab')).toEqual([]);
+    expect(await wrongCounts()).toEqual([]);
   });
 
   it('does not read a missing book, and leaves it out of the progress until it is back', async () => {
@@ -244,7 +274,7 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
     expect(forbidden.statusCode).toBe(403);
     const allowed = await ctx.app.inject({ method: 'GET', url: '/api/v1/search/text/status', headers: authHeader(ctx.adminToken) });
     const status = allowed.json<TextSearchStatus>();
-    expect(status.libraries.find((entry) => entry.libraryId === library.libraryId)).toMatchObject({ files: 1, indexed: 1, failed: 0, queued: 0 });
+    expect(status.libraries.find((entry) => entry.libraryId === library.libraryId)).toMatchObject({ files: 2, indexed: 2, failed: 0, queued: 0 });
     expect(status.libraries.find((entry) => entry.libraryId === library.libraryId)?.lastIndexedAt).toEqual(expect.any(String));
     expect(status.bytes).toBeGreaterThan(0);
     expect(status.run).toBeNull();

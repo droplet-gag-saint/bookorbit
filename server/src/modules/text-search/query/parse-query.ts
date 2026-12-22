@@ -9,6 +9,8 @@ export interface ParsedTextQuery {
 const TOKEN = /(-?)"([^"]*)"?|(\S+)/gu;
 /** Phones and word processors type curly quotes, which mean the same. */
 const CURLY_QUOTES = /[\u201c-\u201f\uff02]/gu;
+/** Elided and compound words are searched as their parts, which the index holds too: "d'amande" also finds "amandes". */
+const WORD_JOINER = /['’]|(?<=\p{L})[-\u2010](?=[\p{L}\p{N}])/u;
 const EDGE_PUNCTUATION = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu;
 
 /**
@@ -26,7 +28,10 @@ export function parseTextQuery(q: string): ParsedTextQuery {
     }
     const excluded = word.length > 1 && word.startsWith('-');
     const clean = (excluded ? word.slice(1) : word).replace(EDGE_PUNCTUATION, '');
-    if (clean) (excluded ? parsed.excludedTerms : parsed.terms).push(clean);
+    if (!clean) continue;
+    // Left whole: leaving out "d'amande" must not leave out every "d".
+    if (excluded) parsed.excludedTerms.push(clean);
+    else parsed.terms.push(...clean.split(WORD_JOINER).filter(Boolean));
   }
   return parsed;
 }

@@ -14,7 +14,7 @@ import {
   type NewTextSearchFileRow,
   type NewTextSearchPassageRow,
 } from '../../db/schema';
-import { TEXT_SEARCH_FORMATS } from './text-search.constants';
+import { TEXT_SEARCH_CONFIG, TEXT_SEARCH_FORMATS } from './text-search.constants';
 
 type Db = NodePgDatabase<typeof schema>;
 type Tx = Parameters<Parameters<Db['transaction']>[0]>[0];
@@ -209,40 +209,29 @@ export class TextSearchIndexRepository {
   async sizes(): Promise<IndexSizes> {
     const result = await this.db.execute<{ passages: string; other: string }>(sql`
       select pg_total_relation_size('text_search_passages')::bigint as passages,
-        (pg_total_relation_size('text_search_files') + pg_total_relation_size('text_search_lexemes')
-          + pg_total_relation_size('text_search_vocab'))::bigint as other`);
+        (pg_total_relation_size('text_search_files') + pg_total_relation_size('text_search_words'))::bigint as other`);
     const row = result.rows[0];
     return { passages: Number(row?.passages ?? 0), other: Number(row?.other ?? 0) };
   }
 
   // ts_stat takes the text of a query, so the file id is written into it; it is always an integer.
-  private fileTsStat(fileId: number, vector: 'english' | 'simple'): ReturnType<typeof sql.raw> {
+  private fileWords(fileId: number): ReturnType<typeof sql.raw> {
     if (!Number.isSafeInteger(fileId)) throw new TypeError('file id must be an integer');
-    const filter = vector === 'simple' ? ` where word ~ '^[[:alpha:]]{3,}$'` : '';
     return sql.raw(
-      `select word, ndoc from ts_stat('select to_tsvector(''${vector}''::regconfig, body) from text_search_passages where file_id = ${fileId}')${filter}`,
+      `select word, ndoc from ts_stat('select to_tsvector(''${TEXT_SEARCH_CONFIG}''::regconfig, body) from text_search_passages where file_id = ${fileId}')`,
     );
   }
 
   private async addCounts(tx: Tx, fileId: number): Promise<void> {
     await tx.execute(sql`
-      insert into text_search_lexemes (lexeme, ndoc) ${this.fileTsStat(fileId, 'english')}
-      on conflict (lexeme) do update set ndoc = text_search_lexemes.ndoc + excluded.ndoc`);
-    await tx.execute(sql`
-      insert into text_search_vocab (word, ndoc) ${this.fileTsStat(fileId, 'simple')}
-      on conflict (word) do update set ndoc = text_search_vocab.ndoc + excluded.ndoc`);
+      insert into text_search_words (word, ndoc) ${this.fileWords(fileId)}
+      on conflict (word) do update set ndoc = text_search_words.ndoc + excluded.ndoc`);
   }
 
   private async subtractCounts(tx: Tx, fileId: number): Promise<void> {
     await tx.execute(sql`
-      with s as (${this.fileTsStat(fileId, 'english')})
-      update text_search_lexemes t set ndoc = t.ndoc - s.ndoc from s where t.lexeme = s.word`);
-    await tx.execute(sql`
-      delete from text_search_lexemes where ndoc <= 0 and lexeme in (select word from (${this.fileTsStat(fileId, 'english')}) s)`);
-    await tx.execute(sql`
-      with s as (${this.fileTsStat(fileId, 'simple')})
-      update text_search_vocab t set ndoc = t.ndoc - s.ndoc from s where t.word = s.word`);
-    await tx.execute(sql`
-      delete from text_search_vocab where ndoc <= 0 and word in (select word from (${this.fileTsStat(fileId, 'simple')}) s)`);
+      with s as (${this.fileWords(fileId)})
+      update text_search_words t set ndoc = t.ndoc - s.ndoc from s where t.word = s.word`);
+    await tx.execute(sql`delete from text_search_words where ndoc <= 0 and word in (select word from (${this.fileWords(fileId)}) s)`);
   }
 }

@@ -7,7 +7,7 @@ import { BookService } from '../book/book.service';
 import { LibraryService } from '../library/library.service';
 import { isCorrectable, pickCorrections } from './query/corrections';
 import { isEmptyTextQuery, parseTextQuery } from './query/parse-query';
-import { andTsQuery, idf, leaveOut, notTsQuery, orTsQuery, tsqueryLexemes, type TsQueryText } from './query/tsquery';
+import { andTsQuery, followedByTsQuery, idf, leaveOut, notTsQuery, orTsQuery, tsqueryLexemes, wordTsQuery, type TsQueryText } from './query/tsquery';
 import { TextSearchIndexRepository } from './text-search-index.repository';
 import { TextSearchIndexerService } from './text-search-indexer.service';
 import { TextSearchRepository, type SearchBranch, type SearchTx, type StageRow } from './text-search.repository';
@@ -29,13 +29,18 @@ const ENOUGH_RESULTS = 20;
 /** A plain word or a quoted phrase, as the index sees it. */
 interface Unit {
   raw: string;
+  /** Its first lexeme as typed, before other forms or spellings join it. */
+  word: string;
   tsquery: TsQueryText;
   lexemes: string[];
-  /** Passages holding it: its rarest lexeme, or the commonest of its alternatives after a correction. */
+  /** Passages holding it: its rarest lexeme, or the commonest of its forms and spellings. */
   df: number;
   idf: number;
   corrections: string[];
+  /** Any one of the lexemes is a match: they are forms of one word, not the words of a phrase. */
   anyOf: boolean;
+  /** A stop word in one of the books' main languages: too common to ask for unless there is nothing else. */
+  common: boolean;
 }
 
 export interface TextSearchRequest {
@@ -54,13 +59,8 @@ function hasContentFilters(user: RequestUser): boolean {
   return [includeTagIds, excludeTagIds, includeGenreIds, excludeGenreIds].some((ids) => ids.length > 0);
 }
 
-/** What the shared vocabulary may tell this user. */
-interface VisibleWords {
-  /** Some passage the user can see matches. */
-  some(tsquery: TsQueryText): Promise<boolean>;
-  /** Some passage the user can see has the word spelled exactly so. */
-  spelled(word: string, tsquery: TsQueryText): Promise<boolean>;
-}
+/** Whether some passage the user can see matches: the word counts are shared by every library. */
+type IsVisible = (tsquery: TsQueryText) => Promise<boolean>;
 
 interface StagePlan {
   branches: SearchBranch[];
@@ -75,7 +75,7 @@ interface StagePlan {
  * one's. Listing one book's passages stops at the first stage that finds any, which is the stage that
  * found the book:
  *
- * 1. strict: every word and phrase, as `websearch_to_tsquery` would.
+ * 1. strict: every word, in any of its forms, and every phrase exactly.
  * 2. corrected: words in no book the user can see are replaced by their nearest spellings in those books.
  * 3. relaxed: all words but one, then all but two, weighted by how rare the words that matched are.
  * 4. any: passages with any of the rarer words.
@@ -114,9 +114,12 @@ export class TextSearchService {
 
     const visible = await this.bookService.accessibleBooksWhere(user);
     const { rows, total, corrections } = await this.repository.read(async (tx) => {
-      const terms = (await this.resolve(tx, parsed.terms)).filter((unit) => unit.tsquery);
-      const phrases = (await this.resolve(tx, parsed.phrases)).filter((unit) => unit.tsquery);
-      const excluded = (await this.resolve(tx, [...parsed.excludedTerms, ...parsed.excludedPhrases])).filter((unit) => unit.tsquery);
+      const stemmers = await this.repository.stemmers(tx);
+      const typed = await this.resolveWords(tx, parsed.terms, stemmers);
+      const phrases = await this.resolve(tx, parsed.phrases);
+      const excluded = [...(await this.resolveWords(tx, parsed.excludedTerms, stemmers)), ...(await this.resolve(tx, parsed.excludedPhrases))];
+      const rare = typed.filter((unit) => !unit.common);
+      const terms = rare.length > 0 || phrases.length > 0 ? rare : [...typed];
       if (terms.length === 0 && phrases.length === 0) return { rows: [], total: 0, corrections: {} };
 
       const passages = Math.max(await this.repository.totalPassages(tx), 1);
@@ -154,12 +157,8 @@ export class TextSearchService {
 
       // The word counts cover every library, so what they say is only shared with someone who sees them all.
       const restricted = !enabled.every((id) => accessibleSet.has(id)) || hasContentFilters(user);
-      const isVisible: VisibleWords = {
-        // Any hit at all means every word is in a book the user can see.
-        some: async (tsquery) => !restricted || found > 0 || (await this.repository.anyVisible(tx, tsquery, visible)),
-        spelled: async (word, tsquery) => !restricted || (await this.repository.spelledInVisible(tx, word, tsquery, visible)),
-      };
-      await this.runStages(tx, run, parsed.terms, terms, phrases, must, nots, passages, isVisible);
+      const isVisible: IsVisible = async (tsquery) => !restricted || (await this.repository.anyVisible(tx, tsquery, visible));
+      await this.runStages(tx, run, typed, terms, phrases, must, nots, passages, stemmers, isVisible);
       const fixed = Object.fromEntries(terms.filter((unit) => unit.corrections.length > 0).map((unit) => [unit.raw, unit.corrections]));
       return { rows: merged.slice(offset, offset + limit), total: found, corrections: fixed };
     });
@@ -224,41 +223,41 @@ export class TextSearchService {
   private async runStages(
     tx: SearchTx,
     run: (plan: StagePlan) => Promise<boolean>,
-    typed: string[],
+    typed: Unit[],
     terms: Unit[],
     phrases: Unit[],
     must: TsQueryText[],
     nots: TsQueryText[],
     passages: number,
-    isVisible: VisibleWords,
+    stemmers: readonly string[],
+    isVisible: IsVisible,
   ): Promise<boolean> {
     const weightOf = (units: Unit[]): number => units.reduce((total, unit) => total + unit.idf, 0);
 
     // Every word, plus a bonus for passages with the words in the order typed. The GIN index cannot
     // check word order, so the bonus re-parses every passage holding all the words: only worth it
     // while the rarest word keeps that set small.
-    const allWords = async (words: string[]): Promise<SearchBranch[]> => {
+    const allWords = (): SearchBranch[] => {
       const every = andTsQuery([...terms.map((unit) => unit.tsquery), ...must, ...nots]);
       const weight = weightOf([...terms, ...phrases]);
       const branches: SearchBranch[] = [{ tsquery: every, weight }];
-      if (terms.length >= 2 && Math.min(...terms.map((unit) => unit.df)) <= PHRASE_BONUS_MAX_PASSAGES) {
-        // From the words as typed, stop words included, so their gaps count as they do in the text.
-        const [inOrder] = await this.repository.toTsQueries(tx, [words.join(' ')]);
-        if (inOrder) branches.push({ tsquery: andTsQuery([inOrder, ...must, ...nots]), weight });
+      if (typed.length >= 2 && terms.length > 0 && Math.min(...terms.map((unit) => unit.df)) <= PHRASE_BONUS_MAX_PASSAGES) {
+        // Stop words included, so their gaps count as they do in the text.
+        const inOrder = followedByTsQuery(typed.map((unit) => unit.tsquery));
+        branches.push({ tsquery: andTsQuery([inOrder, ...must, ...nots]), weight });
       }
       return branches;
     };
 
-    const strict = await allWords(typed);
+    const strict = allWords();
     if (await run({ branches: strict, combine: 'sum', rankQuery: strict[0].tsquery, rerank: RERANK_STRICT })) return true;
 
-    if (await this.correct(tx, terms, passages, isVisible)) {
+    if (await this.correct(tx, terms, passages, stemmers, isVisible)) {
       const live = terms.filter((unit) => unit.tsquery);
       terms.splice(0, terms.length, ...live);
       // Every word turned out to be a misspelled stop word: what is left excludes words but looks for none.
       if (terms.length === 0 && phrases.length === 0) return false;
-      const best = new Map(terms.filter((unit) => unit.corrections.length > 0).map((unit) => [unit.raw, unit.corrections[0]]));
-      const fixed = await allWords(typed.map((word) => best.get(word) ?? word));
+      const fixed = allWords();
       if (fixed[0].tsquery && (await run({ branches: fixed, combine: 'sum', rankQuery: fixed[0].tsquery, rerank: RERANK_STRICT }))) return true;
     }
 
@@ -293,32 +292,27 @@ export class TextSearchService {
   }
 
   /** Gives each word that is in no book the user can see its nearest spellings. True when any word was changed. */
-  private async correct(tx: SearchTx, terms: Unit[], passages: number, isVisible: VisibleWords): Promise<boolean> {
+  private async correct(tx: SearchTx, terms: Unit[], passages: number, stemmers: readonly string[], isVisible: IsVisible): Promise<boolean> {
     const unknown: Unit[] = [];
     for (const unit of terms) {
-      const word = unit.raw.toLowerCase();
-      if (!isCorrectable(word) || (unit.df > 0 && (await isVisible.some(unit.tsquery)))) continue;
-      const candidates = await this.repository.vocabCandidates(tx, word);
-      const tsqueries = await this.repository.toTsQueries(
-        tx,
-        candidates.map((candidate) => candidate.word),
-      );
-      const tsqueryOf = new Map(candidates.map((candidate, i) => [candidate.word, tsqueries[i] ?? '']));
-      unit.corrections = await pickCorrections(word, candidates, (candidate) => isVisible.spelled(candidate, tsqueryOf.get(candidate) ?? ''));
+      if (!isCorrectable(unit.raw) || (unit.df > 0 && (await isVisible(unit.tsquery)))) continue;
+      const candidates = await this.repository.vocabCandidates(tx, unit.word);
+      unit.corrections = await pickCorrections(unit.word, candidates, (candidate) => isVisible(wordTsQuery(candidate)));
       unknown.push(unit);
     }
     const changed = unknown.filter((unit) => unit.corrections.length > 0);
     if (changed.length === 0) return false;
-    const alternatives = await this.resolve(
+    const alternatives = await this.resolveWords(
       tx,
       changed.flatMap((unit) => unit.corrections),
+      stemmers,
     );
     let at = 0;
     for (const unit of changed) {
       const alts = alternatives.slice(at, at + unit.corrections.length);
       at += unit.corrections.length;
       // The likeliest spelling is a stop word ("wuold" for "would"): the word adds nothing to search for.
-      if (!alts[0]?.tsquery) {
+      if (!alts[0] || alts[0].common) {
         unit.tsquery = '';
         continue;
       }
@@ -336,15 +330,30 @@ export class TextSearchService {
 
   private async resolve(tx: SearchTx, words: readonly string[]): Promise<Unit[]> {
     const tsqueries = await this.repository.toTsQueries(tx, words);
-    return words.map((raw, i) => ({
-      raw,
-      tsquery: tsqueries[i] ?? '',
-      lexemes: tsqueryLexemes(tsqueries[i] ?? ''),
-      df: 0,
-      idf: 0,
-      corrections: [],
-      anyOf: false,
-    }));
+    return words
+      .map((raw, i) => ({ raw, tsquery: tsqueries[i] ?? '', lexemes: tsqueryLexemes(tsqueries[i] ?? '') }))
+      .filter((unit) => unit.tsquery)
+      .map((unit) => ({
+        ...unit,
+        word: unit.lexemes[0],
+        df: 0,
+        idf: 0,
+        corrections: [],
+        anyOf: false,
+        common: false,
+      }));
+  }
+
+  /** Plain words, each matched in every form the books use, such as its plural. Quoted phrases stay exact. */
+  private async resolveWords(tx: SearchTx, words: readonly string[], stemmers: readonly string[]): Promise<Unit[]> {
+    const units = await this.resolve(tx, words);
+    const lookups = units.map((unit) => ({ raw: unit.raw, lexeme: unit.lexemes.length === 1 ? unit.lexemes[0] : '' }));
+    const found = await this.repository.wordForms(tx, lookups, stemmers);
+    return units.map((unit, i) => {
+      const { common, forms } = found[i];
+      if (forms.length === 0) return { ...unit, common };
+      return { ...unit, common, lexemes: forms, tsquery: orTsQuery(forms.map(wordTsQuery)), anyOf: true };
+    });
   }
 
   private async attachIdf(tx: SearchTx, units: Unit[], passages: number): Promise<void> {

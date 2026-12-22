@@ -14,5 +14,6 @@ describe('installPostgresExtensions', () => {
     expect(statement).toContain('CREATE EXTENSION IF NOT EXISTS "vector"');
     expect(statement).toContain('CREATE OR REPLACE FUNCTION public.bookorbit_unaccent(value text)');
     expect(statement).toContain("public.unaccent('public.unaccent', value)");
+    expect(statement).toContain('CREATE TEXT SEARCH CONFIGURATION public.bookorbit_text');
   });
 });
