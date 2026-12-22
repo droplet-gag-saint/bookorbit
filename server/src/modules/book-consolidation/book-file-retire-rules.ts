@@ -39,4 +39,5 @@ export const BOOK_FILE_RETIRE_RULES: Readonly<Record<string, BookFileRetireRuleK
   'read_aloud_jobs.output_file_id': 'repoint',
   'read_aloud_jobs.replace_file_id': 'repoint',
   'story_guide_imports.file_id': 'repoint',
+  'text_search_files.file_id': 'drop',
 };
