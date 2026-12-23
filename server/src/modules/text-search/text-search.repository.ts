@@ -128,7 +128,7 @@ export class TextSearchRepository {
     return new Map(result.rows.map((row) => [row.word, Number(row.ndoc)]));
   }
 
-  /** The stemming dictionaries Postgres has for the main languages of the indexed books; English when none is known. */
+  /** The stemming dictionaries Postgres has for the main languages of the indexed books, the commonest first; English when none is known. */
   async stemmers(tx: SearchTx): Promise<string[]> {
     const languages = await tx.execute<{ language: string; books: number }>(
       sql`select m.language, count(*)::int as books from text_search_files f join book_metadata m on m.book_id = f.book_id where m.language is not null group by 1`,
@@ -144,7 +144,7 @@ export class TextSearchRepository {
     const own = result.rows.map((row) => row.dictname).filter((name) => books.has(name));
     if (own.length === 0) return [FALLBACK_STEMMER];
     const total = own.reduce((sum, name) => sum + books.get(name)!, 0);
-    return own.filter((name) => books.get(name)! >= MIN_LANGUAGE_SHARE * total);
+    return own.filter((name) => books.get(name)! >= MIN_LANGUAGE_SHARE * total).sort((a, b) => books.get(b)! - books.get(a)! || a.localeCompare(b));
   }
 
   /**
@@ -163,7 +163,7 @@ export class TextSearchRepository {
           cross join lateral (select ts_lexize(d::regdictionary, w.lexeme) as stem) s
           join text_search_words v
             on v.word like left(s.stem[1], greatest(2, length(s.stem[1]) - 1)) || '%' and ts_lexize(d::regdictionary, v.word) = s.stem
-          where w.lexeme ~ '^[[:alpha:]]+$'
+          where w.lexeme ~ '^[[:alpha:]]{2,}$'
             and (v.word = w.lexeme or not exists (select from unnest(${sql.param(stemmers)}::text[]) o where ts_lexize(o::regdictionary, v.word) = '{}'))
           union all
           select word from text_search_words where w.lexeme ~ '^[0-9]+$' and word in (w.lexeme, '-' || w.lexeme)

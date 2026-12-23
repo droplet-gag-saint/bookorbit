@@ -9,6 +9,7 @@ import type { TextSearchResponse, TextSearchStatus } from '@bookorbit/types';
 import * as schema from '../src/db/schema';
 import { TextSearchIndexRepository } from '../src/modules/text-search/text-search-index.repository';
 import { TextSearchIndexerService } from '../src/modules/text-search/text-search-indexer.service';
+import { TextSearchRepository } from '../src/modules/text-search/text-search.repository';
 
 import { createEpubFixture } from './e2e/reader-state-isolation/reader-state-isolation-fixture-builder';
 import {
@@ -151,7 +152,7 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
   ])('finds a word %s, in the language of its book', async (_, q) => {
     const result = await search(reader.accessToken, q);
     expect(result.hits.map((hit) => hit.bookId)).toEqual([frenchBook.bookId]);
-    expect(result).toMatchObject({ corrections: {} });
+    expect(result.corrections).toEqual({});
   });
 
   it('finds other forms of an English word in the same library', async () => {
@@ -200,6 +201,34 @@ describe('Full-text search (e2e)', { timeout: 120_000 }, () => {
     expect(await search(reader.accessToken, 'Vantongeren')).toMatchObject({ corrections: {}, hits: [], total: 0 });
     // A misspelling that only a hidden book has is corrected as if that book were not there.
     expect((await search(reader.accessToken, 'quartermastre herring')).corrections).toEqual({ quartermastre: ['quartermaster'] });
+  });
+
+  it('corrects a typo that only looks like a form of another word under the rules of another language', async () => {
+    const mixed = await createLibraryWithFolder(ctx, { name: `text-search-mixed-${randomUUID()}` });
+    await ctx.db.update(schema.libraries).set({ fullTextSearch: true }).where(eq(schema.libraries.id, mixed.libraryId));
+    // French reads "sevant" as a form of "sever", which would pass it off as a word the books use.
+    const [bookId] = await indexBooks(mixed, `/mixed/${randomUUID()}`, 1, ['The servant refused to sever the mooring rope.']);
+    await ctx.db.insert(schema.bookMetadata).values({ bookId, language: 'en' });
+
+    const result = await search(ctx.adminToken, 'sevant mooring');
+    expect(result.corrections).toEqual({ sevant: ['servant'] });
+    expect(result.hits.map((hit) => hit.bookId)).toEqual([bookId]);
+    // A real word the books only have in another form is still no typo.
+    expect((await search(ctx.adminToken, 'refusing mooring')).corrections).toEqual({});
+  });
+
+  it('looks for no forms of a single letter, such as the one an apostrophe leaves', async () => {
+    const forms = await ctx.app.get(TextSearchRepository).read((tx) =>
+      ctx.app.get(TextSearchRepository).wordForms(
+        tx,
+        [
+          { raw: 'd', lexeme: 'd' },
+          { raw: 'barrel', lexeme: 'barrel' },
+        ],
+        ['english_stem', 'french_stem'],
+      ),
+    );
+    expect(forms.map((word) => word.forms)).toEqual([[], ['barrels']]);
   });
 
   it('fills every page of a long result list and reports one total on all of them', async () => {

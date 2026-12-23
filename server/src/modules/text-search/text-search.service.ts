@@ -295,9 +295,12 @@ export class TextSearchService {
   private async correct(tx: SearchTx, terms: Unit[], passages: number, stemmers: readonly string[], isVisible: IsVisible): Promise<boolean> {
     const unknown: Unit[] = [];
     for (const unit of terms) {
-      if (!isCorrectable(unit.raw) || (unit.df > 0 && (await isVisible(unit.tsquery)))) continue;
+      if (!isCorrectable(unit.raw) || (unit.df > 0 && (await this.isKnown(tx, unit, stemmers)) && (await isVisible(unit.tsquery)))) continue;
       const candidates = await this.repository.vocabCandidates(tx, unit.word);
-      unit.corrections = await pickCorrections(unit.word, candidates, (candidate) => isVisible(wordTsQuery(candidate)));
+      const nearest = await pickCorrections(unit.word, candidates, (candidate) => isVisible(wordTsQuery(candidate)));
+      // A word whose nearest spelling is another form of it, such as "gâteau" beside "gâteaux", is no misspelling.
+      if (nearest.some((candidate) => unit.lexemes.includes(candidate))) continue;
+      unit.corrections = nearest;
       unknown.push(unit);
     }
     const changed = unknown.filter((unit) => unit.corrections.length > 0);
@@ -326,6 +329,16 @@ export class TextSearchService {
       passages,
     );
     return true;
+  }
+
+  /**
+   * Whether the books have the word itself, or another form of it in their main language. A form in another
+   * of their languages is too weak a sign: French reads the typo "sevant" as a form of "sever".
+   */
+  private async isKnown(tx: SearchTx, unit: Unit, stemmers: readonly string[]): Promise<boolean> {
+    if (unit.lexemes.includes(unit.word) || stemmers.length < 2) return true;
+    const [main] = await this.repository.wordForms(tx, [{ raw: unit.raw, lexeme: unit.word }], stemmers.slice(0, 1));
+    return main.forms.length > 0;
   }
 
   private async resolve(tx: SearchTx, words: readonly string[]): Promise<Unit[]> {
